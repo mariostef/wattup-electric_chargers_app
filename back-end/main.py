@@ -439,3 +439,108 @@ def reserve_default(pointid: str):
 @app.post("/api/reserve/{pointid}/{minutes}")
 def reserve(pointid: str, minutes: int):
     return _reserve_impl(pointid, minutes)
+
+@app.post("/api/updpoint/{pointid}")
+def updpoint(pointid: str, newstatus: str):
+    """
+    Manual update status.
+    Δέχεται newstatus ως query param (π.χ. /api/updpoint/CHG-1001?newstatus=offline)
+    Επιτρεπτές τιμές (Part2): available, charging, reserved, malfunction, offline
+    """
+    call = f"/api/updpoint/{pointid}"
+
+    allowed = {"available", "charging", "reserved", "malfunction", "offline"}
+    ns = (newstatus or "").strip().lower()
+
+    if ns not in allowed:
+        return JSONResponse(
+            status_code=400,
+            content=error_log(
+                call=call,
+                return_code=400,
+                error="Invalid newstatus",
+                debuginfo=f"newstatus={newstatus}, allowed={sorted(list(allowed))}",
+                originator="server"
+            )
+        )
+
+    try:
+        conn = get_conn()
+        cur = conn.cursor(dictionary=True)
+
+        # Lock row
+        cur.execute(
+            "SELECT charger_id, status FROM Charger WHERE charger_id=%s FOR UPDATE;",
+            (pointid,)
+        )
+        row = cur.fetchone()
+        if row is None:
+            cur.close()
+            conn.close()
+            return JSONResponse(
+                status_code=404,
+                content=error_log(
+                    call=call,
+                    return_code=404,
+                    error="Point not found",
+                    debuginfo=f"pointid={pointid}",
+                    originator="server"
+                )
+            )
+
+        old_status = map_status(row.get("status"))
+        if old_status == ns:
+            # No-op, αλλά το θεωρούμε OK
+            cur.close()
+            conn.close()
+            return {
+                "pointid": pointid,
+                "oldstatus": old_status,
+                "newstatus": ns,
+                "updated": False
+            }
+
+        # Update Charger.status (γράφουμε κατευθείαν Part2 status string)
+        cur.execute(
+            "UPDATE Charger SET status=%s WHERE charger_id=%s;",
+            (ns, pointid)
+        )
+
+        # If we set available, clear reservation_end_time (προαιρετικό αλλά καθαρό)
+        if ns == "available":
+            cur.execute(
+                "UPDATE Charger SET reservation_end_time=NULL WHERE charger_id=%s;",
+                (pointid,)
+            )
+
+        # Insert transition log
+        cur.execute(
+            """
+            INSERT INTO PointStatusLog (charger_id, timeref, old_status, new_status)
+            VALUES (%s, NOW(), %s, %s);
+            """,
+            (pointid, old_status, ns)
+        )
+
+        conn.commit()
+        cur.close()
+        conn.close()
+
+        return {
+            "pointid": pointid,
+            "oldstatus": old_status,
+            "newstatus": ns,
+            "updated": True
+        }
+
+    except Exception as e:
+        return JSONResponse(
+            status_code=500,
+            content=error_log(
+                call=call,
+                return_code=500,
+                error="Failed to update point",
+                debuginfo=str(e),
+                originator="server"
+            )
+        )
