@@ -1,0 +1,23 @@
+[
+    {
+        "pointid": "CHG-1000",
+        "lon": "23.4815",
+        "lat": "40.224085",
+        "status": "available",
+        "cap": 50
+    },
+    {
+        "pointid": "CHG-1001",
+        "lon": "21.786906",
+        "lat": "38.719888",
+        "status": "available",
+        "cap": 22
+    },
+    {
+        "pointid": "CHG-1003",
+        "lon": "23.4815",
+        "lat": "40.224085",
+        "status": "malfunction",
+        "cap": 150
+    }
+]
