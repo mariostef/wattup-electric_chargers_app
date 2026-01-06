@@ -2,14 +2,17 @@ CREATE DATABASE IF NOT EXISTS ev_charging_db;
 USE ev_charging_db;
 
 SET FOREIGN_KEY_CHECKS = 0;
+
 DROP TABLE IF EXISTS History;
+DROP TABLE IF EXISTS ChargingEvent;
+DROP TABLE IF EXISTS PointStatusTransition;
 DROP TABLE IF EXISTS ChargingSession;
 DROP TABLE IF EXISTS Transaction;
 DROP TABLE IF EXISTS Charger;
 DROP TABLE IF EXISTS Station;
 DROP TABLE IF EXISTS User;
-SET FOREIGN_KEY_CHECKS = 1;
 
+SET FOREIGN_KEY_CHECKS = 1;
 
 CREATE TABLE User (
     user_id INT AUTO_INCREMENT PRIMARY KEY,
@@ -37,10 +40,14 @@ CREATE TABLE Charger (
     provider_name VARCHAR(255) NULL,
     lon DECIMAL(9,6) NULL,
     lat DECIMAL(9,6) NULL,
-    status VARCHAR(20) NULL,
+    status ENUM('available','reserved','charging','offline','malfunction') NOT NULL DEFAULT 'available',
     cap INT NULL,
     kwh_price DECIMAL(10,2) NULL,
-    reservation_end_time DATETIME NULL
+    reservation_end_time DATETIME NULL,
+    station_id INT NULL,
+    CONSTRAINT fk_charger_station
+        FOREIGN KEY (station_id) REFERENCES Station(station_id)
+        ON DELETE CASCADE
 );
 
 CREATE TABLE Transaction (
@@ -52,23 +59,9 @@ CREATE TABLE Transaction (
     type VARCHAR(20) NULL,
     status VARCHAR(20) NULL,
     provider_reference VARCHAR(255) NULL,
-    
-    CONSTRAINT fk_transaction_user FOREIGN KEY (user_id) REFERENCES User(user_id)
+    CONSTRAINT fk_transaction_user
+        FOREIGN KEY (user_id) REFERENCES User(user_id)
 );
-
-CREATE TABLE IF NOT EXISTS PointStatusLog (
-  log_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
-  charger_id VARCHAR(50) NOT NULL,
-  timeref DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  old_status VARCHAR(20) NOT NULL,
-  new_status VARCHAR(20) NOT NULL,
-  PRIMARY KEY (log_id),
-  INDEX idx_log_charger_time (charger_id, timeref),
-  CONSTRAINT fk_log_charger FOREIGN KEY (charger_id)
-    REFERENCES Charger(charger_id)
-    ON DELETE CASCADE ON UPDATE CASCADE
-);
-
 
 CREATE TABLE ChargingSession (
     session_id INT AUTO_INCREMENT PRIMARY KEY,
@@ -78,32 +71,36 @@ CREATE TABLE ChargingSession (
     start_time DATETIME NOT NULL,
     end_time DATETIME NULL,
     duration_minutes INT NULL,
-    energy_kwh DECIMAL(10 , 3 ) NULL,
+    energy_kwh DECIMAL(10,3) NULL,
     start_soc INT NULL,
     end_soc INT NULL,
-    price_per_kwh DECIMAL(6 , 3 ) NULL,
-    estimated_cost DECIMAL(10 , 2 ) NULL,
-    final_cost DECIMAL(10 , 2 ) NULL,
+    price_per_kwh DECIMAL(6,3) NULL,
+    estimated_cost DECIMAL(10,2) NULL,
+    final_cost DECIMAL(10,2) NULL,
     currency VARCHAR(10) DEFAULT 'EUR',
     transaction_id INT NULL,
     status VARCHAR(20) NOT NULL,
     stop_reason VARCHAR(50) NULL,
-    CONSTRAINT fk_session_user FOREIGN KEY (user_id)
-        REFERENCES User (user_id),
-    CONSTRAINT fk_session_charger FOREIGN KEY (charger_id)
-        REFERENCES Charger (charger_id),
-    CONSTRAINT fk_session_station FOREIGN KEY (station_id)
-        REFERENCES Station (station_id),
-    CONSTRAINT fk_session_transaction FOREIGN KEY (transaction_id)
-        REFERENCES Transaction (transaction_id)
+    CONSTRAINT fk_session_user
+        FOREIGN KEY (user_id) REFERENCES User(user_id),
+    CONSTRAINT fk_session_charger
+        FOREIGN KEY (charger_id) REFERENCES Charger(charger_id),
+    CONSTRAINT fk_session_station
+        FOREIGN KEY (station_id) REFERENCES Station(station_id),
+    CONSTRAINT fk_session_transaction
+        FOREIGN KEY (transaction_id) REFERENCES Transaction(transaction_id)
 );
+
+ALTER TABLE Transaction
+ADD CONSTRAINT fk_transaction_session
+FOREIGN KEY (session_id) REFERENCES ChargingSession(session_id);
 
 CREATE TABLE IF NOT EXISTS PointStatusTransition (
   transition_id BIGINT AUTO_INCREMENT PRIMARY KEY,
   pointid VARCHAR(50) NOT NULL,
   timeref DATETIME NOT NULL,
-  old_state VARCHAR(32) NOT NULL,
-  new_state VARCHAR(32) NOT NULL,
+  old_state ENUM('available','reserved','charging','offline','malfunction') NOT NULL,
+  new_state ENUM('available','reserved','charging','offline','malfunction') NOT NULL,
   INDEX idx_pointid_time (pointid, timeref),
   CONSTRAINT fk_transition_point
     FOREIGN KEY (pointid) REFERENCES Charger(charger_id)
@@ -126,10 +123,6 @@ CREATE TABLE IF NOT EXISTS ChargingEvent (
     ON DELETE CASCADE
 );
 
-ALTER TABLE Transaction
-ADD CONSTRAINT fk_transaction_session FOREIGN KEY (session_id) REFERENCES ChargingSession(session_id);
-
-
 CREATE TABLE History (
     history_id BIGINT AUTO_INCREMENT PRIMARY KEY,
     user_id INT NOT NULL,
@@ -146,17 +139,10 @@ CREATE TABLE History (
     stop_reason ENUM('user_stop', 'battery_full', 'system_stop', 'error') NULL,
     transaction_id INT NULL,
     payment_status ENUM('preauthorized', 'charged', 'refunded', 'failed') NULL,
-
-    CONSTRAINT fk_history_user FOREIGN KEY (user_id) REFERENCES User(user_id),
-    CONSTRAINT fk_history_session FOREIGN KEY (session_id) REFERENCES ChargingSession(session_id),
-    CONSTRAINT fk_history_transaction FOREIGN KEY (transaction_id) REFERENCES Transaction(transaction_id)
+    CONSTRAINT fk_history_user
+        FOREIGN KEY (user_id) REFERENCES User(user_id),
+    CONSTRAINT fk_history_session
+        FOREIGN KEY (session_id) REFERENCES ChargingSession(session_id),
+    CONSTRAINT fk_history_transaction
+        FOREIGN KEY (transaction_id) REFERENCES Transaction(transaction_id)
 );
--- 1. Προσθέτουμε τη στήλη που λείπει
-ALTER TABLE Charger 
-ADD COLUMN station_id INT;
-
--- 2. Τη συνδέουμε με τον πίνακα Station (για να είναι σωστό το Foreign Key)
-ALTER TABLE Charger 
-ADD CONSTRAINT fk_charger_station 
-FOREIGN KEY (station_id) REFERENCES Station(station_id)
-ON DELETE CASCADE;
