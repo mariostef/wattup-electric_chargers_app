@@ -66,7 +66,7 @@ python -m venv .venv
 
 ---
 
-pip install -r bac-kend/requirements.txt
+pip install -r back-end/requirements.txt
 
 ---
 
