@@ -4,7 +4,6 @@ import csv
 import io
 import json
 import os
-from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -13,8 +12,7 @@ from fastapi import Body, FastAPI, File, Request, UploadFile
 from fastapi.responses import JSONResponse, PlainTextResponse
 
 PROVIDER_NAME = os.getenv("PROVIDER_NAME", "bestPowerGR")
-RESET_POINTS_JSON_PATH = os.getenv(
-    "RESET_POINTS_JSON_PATH", "resetpoints.json")
+RESET_POINTS_JSON_PATH = os.getenv("RESET_POINTS_JSON_PATH", "resetpoints.json")
 MAX_RESERVE_MINUTES = int(os.getenv("MAX_RESERVE_MINUTES", "60"))
 
 DB_HOST = os.getenv("DB_HOST", "127.0.0.1")
@@ -23,7 +21,18 @@ DB_USER = os.getenv("DB_USER", "root")
 DB_PASSWORD = os.getenv("DB_PASSWORD", "")
 DB_NAME = os.getenv("DB_NAME", "ev_charging_db")
 
-TS_FMT = "%Y-%m-%d %H:%M"
+TS_OUT = "%Y-%m-%d %H:%M"
+TS_IN_CANDIDATES = ("%Y-%m-%d %H:%M", "%Y-%m-%d %H:%M:%S")
+
+ALLOWED_POINT_STATUSES = {"available", "reserved", "charging", "offline", "malfunction"}
+
+REQUIRED_TABLES = {
+    "User",
+    "Station",
+    "Charger",
+    "PointStatusTransition",
+    "ChargingEvent",
+}
 
 app = FastAPI()
 
@@ -41,13 +50,22 @@ def _now() -> datetime:
 
 
 def _ts(dt: datetime) -> str:
-    return dt.strftime(TS_FMT)
+    return dt.strftime(TS_OUT)
+
+
+def _parse_dt(s: str) -> datetime:
+    s = str(s).strip()
+    for fmt in TS_IN_CANDIDATES:
+        try:
+            return datetime.strptime(s, fmt)
+        except Exception:
+            pass
+    raise ApiError(400, "Bad request", "starttime/endtime must be in 'YYYY-MM-DD HH:MM' or 'YYYY-MM-DD HH:MM:SS' format")
 
 
 def _parse_yyyymmdd(s: str) -> datetime:
     if len(s) != 8 or not s.isdigit():
-        raise ApiError(400, "Bad request",
-                       f"Invalid date format: {s} (expected YYYYMMDD)")
+        raise ApiError(400, "Bad request", f"Invalid date format: {s} (expected YYYYMMDD)")
     return datetime.strptime(s, "%Y%m%d")
 
 
@@ -55,8 +73,7 @@ def _range_from_to(from_s: str, to_s: str) -> Tuple[datetime, datetime]:
     start = _parse_yyyymmdd(from_s)
     end = _parse_yyyymmdd(to_s) + timedelta(days=1)
     if end <= start:
-        raise ApiError(400, "Bad request",
-                       "Invalid date range: to must be >= from")
+        raise ApiError(400, "Bad request", "Invalid date range: to must be >= from")
     return start, end
 
 
@@ -77,18 +94,12 @@ def _error_log(req: Request, status_code: int, error: str, debuginfo: str) -> Di
 
 @app.exception_handler(ApiError)
 async def _handle_api_error(req: Request, exc: ApiError):
-    return JSONResponse(
-        status_code=exc.status_code,
-        content=_error_log(req, exc.status_code, exc.error, exc.debuginfo),
-    )
+    return JSONResponse(status_code=exc.status_code, content=_error_log(req, exc.status_code, exc.error, exc.debuginfo))
 
 
 @app.exception_handler(Exception)
 async def _handle_unexpected(req: Request, exc: Exception):
-    return JSONResponse(
-        status_code=500,
-        content=_error_log(req, 500, "Internal server error", repr(exc)),
-    )
+    return JSONResponse(status_code=500, content=_error_log(req, 500, "Internal server error", repr(exc)))
 
 
 def _get_conn():
@@ -105,39 +116,6 @@ def _get_conn():
         raise ApiError(400, "Database connection failed", repr(e))
 
 
-def _ensure_schema(conn) -> None:
-    cur = conn.cursor()
-    cur.execute(
-        """
-        CREATE TABLE IF NOT EXISTS PointStatusTransition (
-            transition_id BIGINT AUTO_INCREMENT PRIMARY KEY,
-            pointid VARCHAR(50) NOT NULL,
-            timeref DATETIME NOT NULL,
-            old_state VARCHAR(32) NOT NULL,
-            new_state VARCHAR(32) NOT NULL,
-            INDEX idx_pointid_time (pointid, timeref)
-        )
-        """
-    )
-    cur.execute(
-        """
-        CREATE TABLE IF NOT EXISTS ChargingEvent (
-            event_id BIGINT AUTO_INCREMENT PRIMARY KEY,
-            pointid VARCHAR(50) NOT NULL,
-            starttime DATETIME NOT NULL,
-            endtime DATETIME NOT NULL,
-            startsoc INT NOT NULL,
-            endsoc INT NOT NULL,
-            totalkwh DECIMAL(12,3) NOT NULL,
-            kwhprice DECIMAL(12,3) NOT NULL,
-            amount DECIMAL(12,2) NOT NULL,
-            INDEX idx_pointid_start (pointid, starttime)
-        )
-        """
-    )
-    conn.commit()
-
-
 def _table_exists(conn, name: str) -> bool:
     cur = conn.cursor()
     cur.execute(
@@ -147,10 +125,14 @@ def _table_exists(conn, name: str) -> bool:
     return int(cur.fetchone()[0]) > 0
 
 
-def _fetchall_dict(cur) -> List[Dict[str, Any]]:
-    cols = [c[0] for c in cur.description]
-    rows = cur.fetchall()
-    return [dict(zip(cols, row)) for row in rows]
+def _require_schema(conn) -> None:
+    missing = [t for t in sorted(REQUIRED_TABLES) if not _table_exists(conn, t)]
+    if missing:
+        raise ApiError(
+            400,
+            "Database schema missing",
+            f"Missing tables: {missing}. Load database/schema.sql first.",
+        )
 
 
 def _as_str(x: Any) -> str:
@@ -161,12 +143,18 @@ def _as_str(x: Any) -> str:
 
 def _csv_response(rows: List[Dict[str, Any]], fieldnames: List[str]) -> PlainTextResponse:
     buf = io.StringIO()
-    w = csv.DictWriter(buf, fieldnames=fieldnames,
-                       extrasaction="ignore", delimiter=",", lineterminator="\n")
+    w = csv.DictWriter(buf, fieldnames=fieldnames, extrasaction="ignore", delimiter=",", lineterminator="\n")
     w.writeheader()
     for r in rows:
         w.writerow({k: r.get(k, "") for k in fieldnames})
     return PlainTextResponse(content=buf.getvalue(), media_type="text/csv")
+
+
+def _validate_status(status: str) -> str:
+    s = _as_str(status).strip()
+    if s not in ALLOWED_POINT_STATUSES:
+        raise ApiError(400, "Bad request", f"Invalid status: {s}. Allowed: {sorted(ALLOWED_POINT_STATUSES)}")
+    return s
 
 
 def _get_point_row(conn, pointid: str) -> Optional[Dict[str, Any]]:
@@ -186,8 +174,7 @@ def _get_point_row(conn, pointid: str) -> Optional[Dict[str, Any]]:
         """,
         (pointid,),
     )
-    row = cur.fetchone()
-    return row
+    return cur.fetchone()
 
 
 def _point_to_points_item(row: Dict[str, Any]) -> Dict[str, Any]:
@@ -203,11 +190,12 @@ def _point_to_points_item(row: Dict[str, Any]) -> Dict[str, Any]:
 
 def _point_to_point_item(row: Dict[str, Any]) -> Dict[str, Any]:
     reservation_end = row.get("reservation_end_time")
-    if row.get("status") != "reserved":
-        reservation_end_s = _ts(_now())
+
+    if row.get("status") == "reserved" and reservation_end is not None:
+        reservation_end_s = _ts(reservation_end)
     else:
-        reservation_end_s = _ts(
-            reservation_end) if reservation_end else _ts(_now())
+        reservation_end_s = "1970-01-01 00:00"
+
     return {
         "pointid": _as_str(row["pointid"]),
         "lon": _as_str(row.get("lon")),
@@ -220,11 +208,13 @@ def _point_to_point_item(row: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _log_transition(conn, pointid: str, old_state: str, new_state: str, when: Optional[datetime] = None) -> None:
+    old_s = _validate_status(old_state)
+    new_s = _validate_status(new_state)
     when = when or _now()
     cur = conn.cursor()
     cur.execute(
         "INSERT INTO PointStatusTransition (pointid, timeref, old_state, new_state) VALUES (%s, %s, %s, %s)",
-        (pointid, when, old_state, new_state),
+        (pointid, when, old_s, new_s),
     )
 
 
@@ -232,7 +222,7 @@ def _log_transition(conn, pointid: str, old_state: str, new_state: str, when: Op
 def admin_healthcheck(req: Request):
     conn = _get_conn()
     try:
-        _ensure_schema(conn)
+        _require_schema(conn)
         cur = conn.cursor()
         cur.execute("SELECT COUNT(*) FROM Charger")
         n_points = int(cur.fetchone()[0])
@@ -260,47 +250,52 @@ def admin_healthcheck(req: Request):
 def admin_resetpoints(req: Request):
     conn = _get_conn()
     try:
-        _ensure_schema(conn)
-        if not os.path.exists(RESET_POINTS_JSON_PATH):
-            raise ApiError(
-                400, "Bad request", f"Reset points json not found: {RESET_POINTS_JSON_PATH}")
+        _require_schema(conn)
+        path = os.getenv("RESET_POINTS_JSON_PATH", RESET_POINTS_JSON_PATH)
+        if not os.path.exists(path):
+            raise ApiError(400, "Bad request", f"Reset points json not found: {path}")
 
-        with open(RESET_POINTS_JSON_PATH, "r", encoding="utf-8") as f:
+        with open(path, "r", encoding="utf-8") as f:
             data = json.load(f)
 
         if not isinstance(data, list):
-            raise ApiError(400, "Bad request",
-                           "resetpoints.json must contain a JSON array")
+            raise ApiError(400, "Bad request", "resetpoints.json must contain a JSON array")
 
         cur = conn.cursor()
-        cur.execute("DELETE FROM PointStatusTransition")
-        cur.execute("DELETE FROM Charger")
+        cur.execute("TRUNCATE TABLE PointStatusTransition")
+        cur.execute("TRUNCATE TABLE ChargingEvent")
 
         for item in data:
             if not isinstance(item, dict):
-                raise ApiError(400, "Bad request",
-                               "Invalid JSON item (expected object)")
+                raise ApiError(400, "Bad request", "Invalid JSON item (expected object)")
 
-            pointid = _as_str(item.get("pointid"))
+            pointid = _as_str(item.get("pointid")).strip()
+            if not pointid:
+                raise ApiError(400, "Bad request", "Missing pointid in resetpoints.json")
+
             lon = item.get("lon")
             lat = item.get("lat")
-            status = _as_str(item.get("status"))
+            status = _validate_status(item.get("status"))
             cap = item.get("cap")
-
-            if not pointid:
-                raise ApiError(400, "Bad request",
-                               "Missing pointid in resetpoints.json")
+            cap_i = int(cap) if cap not in (None, "") else None
 
             cur.execute(
                 """
                 INSERT INTO Charger (charger_id, provider_name, lon, lat, status, cap, kwh_price, reservation_end_time, station_id)
-                VALUES (%s, %s, %s, %s, %s, %s, NULL, NULL, NULL)
+                VALUES (%s, %s, %s, %s, %s, %s, 0.0, NULL, NULL)
+                ON DUPLICATE KEY UPDATE
+                    provider_name=VALUES(provider_name),
+                    lon=VALUES(lon),
+                    lat=VALUES(lat),
+                    status=VALUES(status),
+                    cap=VALUES(cap),
+                    reservation_end_time=NULL
                 """,
-                (pointid, PROVIDER_NAME, lon, lat, status, cap),
+                (pointid, PROVIDER_NAME, lon, lat, status, cap_i),
             )
 
         conn.commit()
-        return JSONResponse(status_code=200, content={})
+        return JSONResponse(status_code=204, content=None)
     except ApiError:
         conn.rollback()
         raise
@@ -315,10 +310,9 @@ def admin_resetpoints(req: Request):
 async def admin_addpoints(req: Request, file: UploadFile = File(...)):
     conn = _get_conn()
     try:
-        _ensure_schema(conn)
+        _require_schema(conn)
         if file.content_type not in ("text/csv", "application/vnd.ms-excel", "application/csv"):
-            raise ApiError(
-                400, "Bad request", f"Invalid content_type: {file.content_type} (expected text/csv)")
+            raise ApiError(400, "Bad request", f"Invalid content_type: {file.content_type} (expected text/csv)")
 
         raw = await file.read()
         text = raw.decode("utf-8", errors="replace")
@@ -326,17 +320,17 @@ async def admin_addpoints(req: Request, file: UploadFile = File(...)):
 
         required = {"pointid", "lon", "lat", "status", "cap"}
         if not reader.fieldnames or not required.issubset(set(reader.fieldnames)):
-            raise ApiError(400, "Bad request",
-                           f"CSV must include columns: {sorted(required)}")
+            raise ApiError(400, "Bad request", f"CSV must include columns: {sorted(required)}")
 
         cur = conn.cursor()
         for row in reader:
             pointid = _as_str(row.get("pointid")).strip()
             if not pointid:
                 raise ApiError(400, "Bad request", "CSV row missing pointid")
+
             lon = row.get("lon")
             lat = row.get("lat")
-            status = _as_str(row.get("status")).strip()
+            status = _validate_status(row.get("status"))
             cap = row.get("cap")
             cap_i = int(float(cap)) if cap not in (None, "") else None
 
@@ -355,7 +349,7 @@ async def admin_addpoints(req: Request, file: UploadFile = File(...)):
             )
 
         conn.commit()
-        return JSONResponse(status_code=200, content={})
+        return JSONResponse(status_code=204, content=None)
     except ApiError:
         conn.rollback()
         raise
@@ -370,9 +364,11 @@ async def admin_addpoints(req: Request, file: UploadFile = File(...)):
 def get_points(req: Request, status: Optional[str] = None, format: str = "json"):
     conn = _get_conn()
     try:
-        _ensure_schema(conn)
+        _require_schema(conn)
         cur = conn.cursor(dictionary=True)
+
         if status:
+            s = _validate_status(status)
             cur.execute(
                 """
                 SELECT charger_id AS pointid, lon, lat, status, cap
@@ -380,7 +376,7 @@ def get_points(req: Request, status: Optional[str] = None, format: str = "json")
                 WHERE status = %s
                 ORDER BY charger_id
                 """,
-                (status,),
+                (s,),
             )
         else:
             cur.execute(
@@ -390,12 +386,12 @@ def get_points(req: Request, status: Optional[str] = None, format: str = "json")
                 ORDER BY charger_id
                 """
             )
+
         rows = cur.fetchall()
         items = [_point_to_points_item(r) for r in rows]
 
         if format.lower() == "csv":
-            fieldnames = ["providerName", "pointid",
-                          "lon", "lat", "status", "cap"]
+            fieldnames = ["providerName", "pointid", "lon", "lat", "status", "cap"]
             return _csv_response(items, fieldnames)
 
         return items
@@ -411,7 +407,7 @@ def get_points(req: Request, status: Optional[str] = None, format: str = "json")
 def get_point(req: Request, pointid: str):
     conn = _get_conn()
     try:
-        _ensure_schema(conn)
+        _require_schema(conn)
         row = _get_point_row(conn, pointid)
         if not row:
             raise ApiError(404, "Not found", f"Point not found: {pointid}")
@@ -437,7 +433,7 @@ def reserve_minutes(req: Request, pointid: str, minutes: int):
 def _reserve(req: Request, pointid: str, minutes: Optional[int]):
     conn = _get_conn()
     try:
-        _ensure_schema(conn)
+        _require_schema(conn)
         mins = 30 if minutes is None else int(minutes)
         if mins <= 0:
             raise ApiError(400, "Bad request", "minutes must be > 0")
@@ -474,7 +470,7 @@ def _reserve(req: Request, pointid: str, minutes: Optional[int]):
 async def updpoint(req: Request, pointid: str, body: Dict[str, Any] = Body(...)):
     conn = _get_conn()
     try:
-        _ensure_schema(conn)
+        _require_schema(conn)
         row = _get_point_row(conn, pointid)
         if not row:
             raise ApiError(404, "Not found", f"Point not found: {pointid}")
@@ -483,36 +479,36 @@ async def updpoint(req: Request, pointid: str, body: Dict[str, Any] = Body(...))
         new_price = body.get("kwhprice", None)
 
         if new_status is None and new_price is None:
-            raise ApiError(
-                400, "Bad request", "At least one of status or kwhprice must be provided")
+            raise ApiError(400, "Bad request", "At least one of status or kwhprice must be provided")
 
         cur = conn.cursor()
         old_status = _as_str(row.get("status"))
 
-        sets = []
+        sets: List[str] = []
         params: List[Any] = []
 
         if new_status is not None:
+            ns = _validate_status(new_status)
             sets.append("status=%s")
-            params.append(_as_str(new_status))
+            params.append(ns)
+            if ns in {"available", "offline", "malfunction"}:
+                sets.append("reservation_end_time=NULL")
 
         if new_price is not None:
             try:
                 new_price_f = float(new_price)
             except Exception:
-                raise ApiError(400, "Bad request",
-                               f"Invalid kwhprice: {new_price}")
+                raise ApiError(400, "Bad request", f"Invalid kwhprice: {new_price}")
             sets.append("kwh_price=%s")
             params.append(new_price_f)
 
         params.append(pointid)
-        cur.execute(
-            f"UPDATE Charger SET {', '.join(sets)} WHERE charger_id=%s", tuple(params))
+        cur.execute(f"UPDATE Charger SET {', '.join(sets)} WHERE charger_id=%s", tuple(params))
 
         if new_status is not None:
-            ns = _as_str(new_status)
-            if ns != old_status:
-                _log_transition(conn, pointid, old_status, ns, _now())
+            ns2 = _validate_status(new_status)
+            if ns2 != old_status:
+                _log_transition(conn, pointid, old_status, ns2, _now())
 
         conn.commit()
 
@@ -536,7 +532,7 @@ async def updpoint(req: Request, pointid: str, body: Dict[str, Any] = Body(...))
 async def newsession(req: Request, body: Dict[str, Any] = Body(...)):
     conn = _get_conn()
     try:
-        _ensure_schema(conn)
+        _require_schema(conn)
 
         pid = body.get("id", None)
         if pid is None:
@@ -550,24 +546,16 @@ async def newsession(req: Request, body: Dict[str, Any] = Body(...)):
                 raise ApiError(400, "Bad request", f"Missing field: {name}")
             return body[name]
 
-        start_s = req_field("starttime")
-        end_s = req_field("endtime")
+        start_dt = _parse_dt(req_field("starttime"))
+        end_dt = _parse_dt(req_field("endtime"))
         startsoc = int(req_field("startsoc"))
         endsoc = int(req_field("endsoc"))
         totalkwh = float(req_field("totalkwh"))
         kwhprice = float(req_field("kwhprice"))
         amount = float(req_field("amount"))
 
-        try:
-            start_dt = datetime.strptime(_as_str(start_s), TS_FMT)
-            end_dt = datetime.strptime(_as_str(end_s), TS_FMT)
-        except Exception:
-            raise ApiError(
-                400, "Bad request", "starttime/endtime must be in 'YYYY-MM-DD HH:MM' format")
-
         if end_dt <= start_dt:
-            raise ApiError(400, "Bad request",
-                           "endtime must be after starttime")
+            raise ApiError(400, "Bad request", "endtime must be after starttime")
 
         if not _get_point_row(conn, pointid):
             raise ApiError(404, "Not found", f"Point not found: {pointid}")
@@ -578,11 +566,10 @@ async def newsession(req: Request, body: Dict[str, Any] = Body(...)):
             INSERT INTO ChargingEvent (pointid, starttime, endtime, startsoc, endsoc, totalkwh, kwhprice, amount)
             VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
             """,
-            (pointid, start_dt, end_dt, startsoc,
-             endsoc, totalkwh, kwhprice, amount),
+            (pointid, start_dt, end_dt, startsoc, endsoc, totalkwh, kwhprice, amount),
         )
         conn.commit()
-        return JSONResponse(status_code=200, content=None)
+        return JSONResponse(status_code=200, content={})
     except ApiError:
         conn.rollback()
         raise
@@ -597,7 +584,7 @@ async def newsession(req: Request, body: Dict[str, Any] = Body(...)):
 def sessions(req: Request, pointid: str, from_s: str, to_s: str, format: str = "json"):
     conn = _get_conn()
     try:
-        _ensure_schema(conn)
+        _require_schema(conn)
         start, end = _range_from_to(from_s, to_s)
 
         if not _get_point_row(conn, pointid):
@@ -631,8 +618,7 @@ def sessions(req: Request, pointid: str, from_s: str, to_s: str, format: str = "
             return JSONResponse(status_code=204, content=None)
 
         if format.lower() == "csv":
-            fieldnames = ["starttime", "endtime", "startsoc",
-                          "endsoc", "totalkwh", "kwhprice", "amount"]
+            fieldnames = ["starttime", "endtime", "startsoc", "endsoc", "totalkwh", "kwhprice", "amount"]
             return _csv_response(items, fieldnames)
 
         return items
@@ -648,7 +634,7 @@ def sessions(req: Request, pointid: str, from_s: str, to_s: str, format: str = "
 def pointstatus(req: Request, pointid: str, from_s: str, to_s: str, format: str = "json"):
     conn = _get_conn()
     try:
-        _ensure_schema(conn)
+        _require_schema(conn)
         start, end = _range_from_to(from_s, to_s)
 
         if not _get_point_row(conn, pointid):
