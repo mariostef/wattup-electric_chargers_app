@@ -1,2 +1,2 @@
 @echo off
-python "%~dp0\se25XX.py" %*
+python "%~dp0\cli-client\se2552.py" %*
