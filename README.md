@@ -36,9 +36,9 @@ git --version
 project-root/
 back-end/main.py
 back-end/requirements.txt
-cli-client/se25XX.py
-cli-client/se25XX
-cli-client/se25XX.bat
+cli-client/se2552.py
+cli-client/se2552.txt
+cli-client/se2552.bat
 database/schema.sql
 database/sample_data.sql
 database/resetpoints.json
@@ -90,4 +90,4 @@ python3 -m uvicorn bac-kend.main:app --host 127.0.0.1 --port 9876
 ---
 
 CLI:
-python3 cli-client/se25XX.py healthcheck
+python3 cli-client/se2552.py healthcheck
