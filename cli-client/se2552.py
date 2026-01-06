@@ -257,7 +257,7 @@ def cmd_pointstatus(args: argparse.Namespace) -> None:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="se25XX", add_help=True)
+    p = argparse.ArgumentParser(prog="se2552", add_help=True)
     p.add_argument("--format", choices=["csv", "json"], default="csv")
 
     sub = p.add_subparsers(dest="scope", required=True)
