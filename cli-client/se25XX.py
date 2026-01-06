@@ -8,6 +8,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import requests
 
+ALLOWED_POINT_STATUSES = {"available", "reserved", "charging", "offline", "malfunction"}
+
 
 def base_url() -> str:
     return os.getenv("WATTUP_API_BASE", "http://localhost:9876/api").rstrip("/")
@@ -78,6 +80,14 @@ def json_to_csv(data: Any) -> None:
     print_csv_rows([{"value": str(data)}], ["value"])
 
 
+def looks_like_csv(text: str) -> bool:
+    t = (text or "").lstrip()
+    if not t:
+        return False
+    first_line = t.splitlines()[0]
+    return "," in first_line and any(h in first_line for h in ("pointid", "providerName", "timeref", "starttime", "key"))
+
+
 def handle_response(resp: requests.Response, out_format: str) -> None:
     if resp.status_code == 204:
         return
@@ -85,8 +95,7 @@ def handle_response(resp: requests.Response, out_format: str) -> None:
     if resp.status_code >= 400:
         if is_json_response(resp):
             sys.stdout.write(json.dumps(resp.json(), ensure_ascii=False))
-            if not sys.stdout.isatty():
-                sys.stdout.write("\n")
+            sys.stdout.write("\n")
         else:
             sys.stdout.write(resp.text)
             if not resp.text.endswith("\n"):
@@ -97,7 +106,7 @@ def handle_response(resp: requests.Response, out_format: str) -> None:
 
     if fmt == "csv":
         ct = (resp.headers.get("content-type") or "").lower()
-        if "text/csv" in ct or resp.text.strip().startswith("pointid,") or resp.text.strip().startswith("timeref,"):
+        if "text/csv" in ct or looks_like_csv(resp.text):
             sys.stdout.write(resp.text)
             if resp.text and not resp.text.endswith("\n"):
                 sys.stdout.write("\n")
@@ -116,8 +125,7 @@ def handle_response(resp: requests.Response, out_format: str) -> None:
     if fmt == "json":
         if is_json_response(resp):
             sys.stdout.write(json.dumps(resp.json(), ensure_ascii=False))
-            if not sys.stdout.isatty():
-                sys.stdout.write("\n")
+            sys.stdout.write("\n")
             return
         sys.stdout.write(resp.text)
         if resp.text and not resp.text.endswith("\n"):
@@ -133,6 +141,13 @@ def get(url: str, params: Optional[Dict[str, Any]] = None) -> requests.Response:
 
 def post(url: str, json_body: Optional[Dict[str, Any]] = None, files: Any = None) -> requests.Response:
     return requests.post(url, json=json_body, files=files, timeout=60)
+
+
+def validate_status(s: str) -> str:
+    ss = str(s).strip()
+    if ss not in ALLOWED_POINT_STATUSES:
+        die(f"Invalid status: {ss}. Allowed: {sorted(ALLOWED_POINT_STATUSES)}", 2)
+    return ss
 
 
 def cmd_healthcheck(args: argparse.Namespace) -> None:
@@ -163,7 +178,7 @@ def cmd_points(args: argparse.Namespace) -> None:
     url = f"{base_url()}/points"
     params: Dict[str, Any] = {}
     if args.status:
-        params["status"] = args.status
+        params["status"] = validate_status(args.status)
     params["format"] = (args.format or "csv").lower()
     resp = get(url, params=params)
     handle_response(resp, args.format)
@@ -178,10 +193,14 @@ def cmd_point(args: argparse.Namespace) -> None:
 def cmd_reserve(args: argparse.Namespace) -> None:
     pid = args.id
     minutes = args.minutes
+    if minutes is not None and int(minutes) <= 0:
+        die("--minutes must be > 0", 2)
+
     if minutes is None:
         url = f"{base_url()}/reserve/{pid}"
     else:
         url = f"{base_url()}/reserve/{pid}/{int(minutes)}"
+
     resp = post(url)
     handle_response(resp, args.format)
 
@@ -189,10 +208,15 @@ def cmd_reserve(args: argparse.Namespace) -> None:
 def cmd_updpoint(args: argparse.Namespace) -> None:
     pid = args.id
     body: Dict[str, Any] = {}
+
     if args.status is not None:
-        body["status"] = args.status
+        body["status"] = validate_status(args.status)
+
     if args.price is not None:
-        body["kwhprice"] = float(args.price)
+        try:
+            body["kwhprice"] = float(args.price)
+        except Exception:
+            die("Invalid --price (must be number)", 2)
 
     if not body:
         die("updpoint requires at least one of --status or --price", 2)
