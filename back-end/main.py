@@ -11,7 +11,7 @@ import mysql.connector
 from fastapi import Body, FastAPI, File, Request, UploadFile
 from fastapi.responses import JSONResponse, PlainTextResponse
 
-PROVIDER_NAME = os.getenv("PROVIDER_NAME", "bestPowerGR")
+PROVIDER_NAME = os.getenv("PROVIDER_NAME", "WattUP")
 RESET_POINTS_JSON_PATH = os.getenv("RESET_POINTS_JSON_PATH", "database/resetpoints.json")
 MAX_RESERVE_MINUTES = int(os.getenv("MAX_RESERVE_MINUTES", "60"))
 
