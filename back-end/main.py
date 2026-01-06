@@ -12,7 +12,7 @@ from fastapi import Body, FastAPI, File, Request, UploadFile
 from fastapi.responses import JSONResponse, PlainTextResponse
 
 PROVIDER_NAME = os.getenv("PROVIDER_NAME", "bestPowerGR")
-RESET_POINTS_JSON_PATH = os.getenv("RESET_POINTS_JSON_PATH", "resetpoints.json")
+RESET_POINTS_JSON_PATH = os.getenv("RESET_POINTS_JSON_PATH", "database/resetpoints.json")
 MAX_RESERVE_MINUTES = int(os.getenv("MAX_RESERVE_MINUTES", "60"))
 
 DB_HOST = os.getenv("DB_HOST", "127.0.0.1")
@@ -194,7 +194,7 @@ def _point_to_point_item(row: Dict[str, Any]) -> Dict[str, Any]:
     if row.get("status") == "reserved" and reservation_end is not None:
         reservation_end_s = _ts(reservation_end)
     else:
-        reservation_end_s = "1970-01-01 00:00"
+        reservation_end_s = _ts(_now())
 
     return {
         "pointid": _as_str(row["pointid"]),
