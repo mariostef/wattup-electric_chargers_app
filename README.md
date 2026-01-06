@@ -85,7 +85,7 @@ setx DB_NAME ev_charging_db
 
 ---
 
-python3 -m uvicorn bac-kend.main:app --host 127.0.0.1 --port 9876
+python3 -m uvicorn back-end.main:app --host 127.0.0.1 --port 9876
 
 ---
 
