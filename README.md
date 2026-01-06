@@ -34,8 +34,8 @@ git --version
 
 ## Δομή Φακέλων
 project-root/
-backend/main.py
-backend/requirements.txt
+back-end/main.py
+back-end/requirements.txt
 cli-client/se25XX.py
 cli-client/se25XX
 cli-client/se25XX.bat
@@ -66,8 +66,7 @@ python -m venv .venv
 
 ---
 
-pip install -r backend/requirements.txt
-pip install requests
+pip install -r bac-kend/requirements.txt
 
 ---
 
@@ -86,7 +85,7 @@ setx DB_NAME ev_charging_db
 
 ---
 
-python3 -m uvicorn backend.main:app --host 127.0.0.1 --port 9876
+python3 -m uvicorn bac-kend.main:app --host 127.0.0.1 --port 9876
 
 ---
 
