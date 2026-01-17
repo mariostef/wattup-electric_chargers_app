@@ -9,10 +9,12 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import mysql.connector
 from fastapi import Body, FastAPI, File, Request, UploadFile
-from fastapi.responses import JSONResponse, PlainTextResponse
+from fastapi.responses import JSONResponse, PlainTextResponse, Response
 
 PROVIDER_NAME = os.getenv("PROVIDER_NAME", "WattUP")
-RESET_POINTS_JSON_PATH = os.getenv("RESET_POINTS_JSON_PATH", "database/resetpoints.json")
+
+RESET_POINTS_JSON_PATH = "database/resetpoints.json"
+
 MAX_RESERVE_MINUTES = int(os.getenv("MAX_RESERVE_MINUTES", "60"))
 
 DB_HOST = os.getenv("DB_HOST", "127.0.0.1")
@@ -60,7 +62,11 @@ def _parse_dt(s: str) -> datetime:
             return datetime.strptime(s, fmt)
         except Exception:
             pass
-    raise ApiError(400, "Bad request", "starttime/endtime must be in 'YYYY-MM-DD HH:MM' or 'YYYY-MM-DD HH:MM:SS' format")
+    raise ApiError(
+        400,
+        "Bad request",
+        "starttime/endtime must be in 'YYYY-MM-DD HH:MM' or 'YYYY-MM-DD HH:MM:SS' format",
+    )
 
 
 def _parse_yyyymmdd(s: str) -> datetime:
@@ -94,7 +100,10 @@ def _error_log(req: Request, status_code: int, error: str, debuginfo: str) -> Di
 
 @app.exception_handler(ApiError)
 async def _handle_api_error(req: Request, exc: ApiError):
-    return JSONResponse(status_code=exc.status_code, content=_error_log(req, exc.status_code, exc.error, exc.debuginfo))
+    return JSONResponse(
+        status_code=exc.status_code,
+        content=_error_log(req, exc.status_code, exc.error, exc.debuginfo),
+    )
 
 
 @app.exception_handler(Exception)
@@ -150,7 +159,7 @@ def _csv_response(rows: List[Dict[str, Any]], fieldnames: List[str]) -> PlainTex
     return PlainTextResponse(content=buf.getvalue(), media_type="text/csv")
 
 
-def _validate_status(status: str) -> str:
+def _validate_status(status: Any) -> str:
     s = _as_str(status).strip()
     if s not in ALLOWED_POINT_STATUSES:
         raise ApiError(400, "Bad request", f"Invalid status: {s}. Allowed: {sorted(ALLOWED_POINT_STATUSES)}")
@@ -251,7 +260,8 @@ def admin_resetpoints(req: Request):
     conn = _get_conn()
     try:
         _require_schema(conn)
-        path = os.getenv("RESET_POINTS_JSON_PATH", RESET_POINTS_JSON_PATH)
+
+        path = RESET_POINTS_JSON_PATH
         if not os.path.exists(path):
             raise ApiError(400, "Bad request", f"Reset points json not found: {path}")
 
@@ -262,8 +272,10 @@ def admin_resetpoints(req: Request):
             raise ApiError(400, "Bad request", "resetpoints.json must contain a JSON array")
 
         cur = conn.cursor()
+
         cur.execute("TRUNCATE TABLE PointStatusTransition")
         cur.execute("TRUNCATE TABLE ChargingEvent")
+        cur.execute("TRUNCATE TABLE Charger") 
 
         for item in data:
             if not isinstance(item, dict):
@@ -283,19 +295,13 @@ def admin_resetpoints(req: Request):
                 """
                 INSERT INTO Charger (charger_id, provider_name, lon, lat, status, cap, kwh_price, reservation_end_time, station_id)
                 VALUES (%s, %s, %s, %s, %s, %s, 0.0, NULL, NULL)
-                ON DUPLICATE KEY UPDATE
-                    provider_name=VALUES(provider_name),
-                    lon=VALUES(lon),
-                    lat=VALUES(lat),
-                    status=VALUES(status),
-                    cap=VALUES(cap),
-                    reservation_end_time=NULL
                 """,
                 (pointid, PROVIDER_NAME, lon, lat, status, cap_i),
             )
 
         conn.commit()
-        return JSONResponse(status_code=204, content=None)
+
+        return Response(status_code=200)
     except ApiError:
         conn.rollback()
         raise
@@ -349,7 +355,8 @@ async def admin_addpoints(req: Request, file: UploadFile = File(...)):
             )
 
         conn.commit()
-        return JSONResponse(status_code=204, content=None)
+
+        return Response(status_code=200)
     except ApiError:
         conn.rollback()
         raise
@@ -515,8 +522,10 @@ async def updpoint(req: Request, pointid: str, body: Dict[str, Any] = Body(...))
         row2 = _get_point_row(conn, pointid)
         return {
             "pointid": _as_str(pointid),
-            "status": _as_str(row2.get("status")) if row2 else _as_str(new_status) if new_status is not None else old_status,
-            "kwhprice": float(row2.get("kwh_price")) if row2 and row2.get("kwh_price") is not None else (float(new_price) if new_price is not None else None),
+            "status": _as_str(row2.get("status")) if row2 else (_validate_status(new_status) if new_status is not None else old_status),
+            "kwhprice": float(row2.get("kwh_price"))
+            if row2 and row2.get("kwh_price") is not None
+            else (float(new_price) if new_price is not None else None),
         }
     except ApiError:
         conn.rollback()
@@ -569,7 +578,8 @@ async def newsession(req: Request, body: Dict[str, Any] = Body(...)):
             (pointid, start_dt, end_dt, startsoc, endsoc, totalkwh, kwhprice, amount),
         )
         conn.commit()
-        return JSONResponse(status_code=200, content={})
+
+        return Response(status_code=200)
     except ApiError:
         conn.rollback()
         raise
