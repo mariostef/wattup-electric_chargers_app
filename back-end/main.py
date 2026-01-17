@@ -9,12 +9,11 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import mysql.connector
 from fastapi import Body, FastAPI, File, Request, UploadFile
-from fastapi.responses import JSONResponse, PlainTextResponse, Response
+from fastapi.exceptions import HTTPException as FastAPIHTTPException
+from fastapi.responses import JSONResponse, PlainTextResponse
 
 PROVIDER_NAME = os.getenv("PROVIDER_NAME", "WattUP")
-
-RESET_POINTS_JSON_PATH = "database/resetpoints.json"
-
+RESET_POINTS_JSON_PATH = os.getenv("RESET_POINTS_JSON_PATH", "database/resetpoints.json")
 MAX_RESERVE_MINUTES = int(os.getenv("MAX_RESERVE_MINUTES", "60"))
 
 DB_HOST = os.getenv("DB_HOST", "127.0.0.1")
@@ -55,32 +54,10 @@ def _ts(dt: datetime) -> str:
     return dt.strftime(TS_OUT)
 
 
-def _parse_dt(s: str) -> datetime:
-    s = str(s).strip()
-    for fmt in TS_IN_CANDIDATES:
-        try:
-            return datetime.strptime(s, fmt)
-        except Exception:
-            pass
-    raise ApiError(
-        400,
-        "Bad request",
-        "starttime/endtime must be in 'YYYY-MM-DD HH:MM' or 'YYYY-MM-DD HH:MM:SS' format",
-    )
-
-
-def _parse_yyyymmdd(s: str) -> datetime:
-    if len(s) != 8 or not s.isdigit():
-        raise ApiError(400, "Bad request", f"Invalid date format: {s} (expected YYYYMMDD)")
-    return datetime.strptime(s, "%Y%m%d")
-
-
-def _range_from_to(from_s: str, to_s: str) -> Tuple[datetime, datetime]:
-    start = _parse_yyyymmdd(from_s)
-    end = _parse_yyyymmdd(to_s) + timedelta(days=1)
-    if end <= start:
-        raise ApiError(400, "Bad request", "Invalid date range: to must be >= from")
-    return start, end
+def _as_str(x: Any) -> str:
+    if x is None:
+        return ""
+    return str(x)
 
 
 def _originator_ip(req: Request) -> str:
@@ -106,9 +83,69 @@ async def _handle_api_error(req: Request, exc: ApiError):
     )
 
 
+# IMPORTANT: make 404 return the required error log object (instead of FastAPI default)
+@app.exception_handler(FastAPIHTTPException)
+async def _handle_http_exception(req: Request, exc: FastAPIHTTPException):
+    code = int(exc.status_code)
+    detail = _as_str(exc.detail)
+
+    if code == 404:
+        return JSONResponse(status_code=404, content=_error_log(req, 404, "Not found", detail))
+
+    if code == 400:
+        return JSONResponse(status_code=400, content=_error_log(req, 400, "Bad request", detail))
+
+    # For any other HTTPException, keep error-log format for safety
+    return JSONResponse(status_code=code, content=_error_log(req, code, "Error", detail))
+
+
 @app.exception_handler(Exception)
 async def _handle_unexpected(req: Request, exc: Exception):
-    return JSONResponse(status_code=500, content=_error_log(req, 500, "Internal server error", repr(exc)))
+    return JSONResponse(
+        status_code=500,
+        content=_error_log(req, 500, "Internal server error", repr(exc)),
+    )
+
+
+def _parse_dt(s: str) -> datetime:
+    s = str(s).strip()
+    for fmt in TS_IN_CANDIDATES:
+        try:
+            return datetime.strptime(s, fmt)
+        except Exception:
+            pass
+    raise ApiError(400, "Bad request", "starttime/endtime must be in 'YYYY-MM-DD HH:MM' or 'YYYY-MM-DD HH:MM:SS' format")
+
+
+def _parse_yyyymmdd(s: str) -> datetime:
+    if len(s) != 8 or not s.isdigit():
+        raise ApiError(400, "Bad request", f"Invalid date format: {s} (expected YYYYMMDD)")
+    return datetime.strptime(s, "%Y%m%d")
+
+
+def _range_from_to(from_s: str, to_s: str) -> Tuple[datetime, datetime]:
+    start = _parse_yyyymmdd(from_s)
+    end = _parse_yyyymmdd(to_s) + timedelta(days=1)
+    if end <= start:
+        raise ApiError(400, "Bad request", "Invalid date range: to must be >= from")
+    return start, end
+
+
+def _csv_response(rows: List[Dict[str, Any]], fieldnames: List[str]) -> PlainTextResponse:
+    buf = io.StringIO()
+    w = csv.DictWriter(buf, fieldnames=fieldnames, extrasaction="ignore", delimiter=",", lineterminator="\n")
+    w.writeheader()
+    for r in rows:
+        w.writerow({k: r.get(k, "") for k in fieldnames})
+    return PlainTextResponse(content=buf.getvalue(), media_type="text/csv")
+
+
+def _validate_status(status: str) -> str:
+    s = _as_str(status).strip()
+    if s not in ALLOWED_POINT_STATUSES:
+        # PDF typo fixed: 401 -> 400
+        raise ApiError(400, "Bad request", f"Invalid status: {s}. Allowed: {sorted(ALLOWED_POINT_STATUSES)}")
+    return s
 
 
 def _get_conn():
@@ -137,33 +174,7 @@ def _table_exists(conn, name: str) -> bool:
 def _require_schema(conn) -> None:
     missing = [t for t in sorted(REQUIRED_TABLES) if not _table_exists(conn, t)]
     if missing:
-        raise ApiError(
-            400,
-            "Database schema missing",
-            f"Missing tables: {missing}. Load database/schema.sql first.",
-        )
-
-
-def _as_str(x: Any) -> str:
-    if x is None:
-        return ""
-    return str(x)
-
-
-def _csv_response(rows: List[Dict[str, Any]], fieldnames: List[str]) -> PlainTextResponse:
-    buf = io.StringIO()
-    w = csv.DictWriter(buf, fieldnames=fieldnames, extrasaction="ignore", delimiter=",", lineterminator="\n")
-    w.writeheader()
-    for r in rows:
-        w.writerow({k: r.get(k, "") for k in fieldnames})
-    return PlainTextResponse(content=buf.getvalue(), media_type="text/csv")
-
-
-def _validate_status(status: Any) -> str:
-    s = _as_str(status).strip()
-    if s not in ALLOWED_POINT_STATUSES:
-        raise ApiError(400, "Bad request", f"Invalid status: {s}. Allowed: {sorted(ALLOWED_POINT_STATUSES)}")
-    return s
+        raise ApiError(400, "Database schema missing", f"Missing tables: {missing}. Load database/schema.sql first.")
 
 
 def _get_point_row(conn, pointid: str) -> Optional[Dict[str, Any]]:
@@ -200,6 +211,7 @@ def _point_to_points_item(row: Dict[str, Any]) -> Dict[str, Any]:
 def _point_to_point_item(row: Dict[str, Any]) -> Dict[str, Any]:
     reservation_end = row.get("reservation_end_time")
 
+    # If not reserved -> current datetime
     if row.get("status") == "reserved" and reservation_end is not None:
         reservation_end_s = _ts(reservation_end)
     else:
@@ -260,8 +272,7 @@ def admin_resetpoints(req: Request):
     conn = _get_conn()
     try:
         _require_schema(conn)
-
-        path = RESET_POINTS_JSON_PATH
+        path = os.getenv("RESET_POINTS_JSON_PATH", RESET_POINTS_JSON_PATH)
         if not os.path.exists(path):
             raise ApiError(400, "Bad request", f"Reset points json not found: {path}")
 
@@ -273,9 +284,10 @@ def admin_resetpoints(req: Request):
 
         cur = conn.cursor()
 
+        # ✅ Ensure reset makes DB match the JSON exactly
         cur.execute("TRUNCATE TABLE PointStatusTransition")
         cur.execute("TRUNCATE TABLE ChargingEvent")
-        cur.execute("TRUNCATE TABLE Charger") 
+        cur.execute("TRUNCATE TABLE Charger")
 
         for item in data:
             if not isinstance(item, dict):
@@ -300,8 +312,8 @@ def admin_resetpoints(req: Request):
             )
 
         conn.commit()
-
-        return Response(status_code=200)
+        # ✅ Success code per spec: 200
+        return JSONResponse(status_code=200, content={})
     except ApiError:
         conn.rollback()
         raise
@@ -317,7 +329,9 @@ async def admin_addpoints(req: Request, file: UploadFile = File(...)):
     conn = _get_conn()
     try:
         _require_schema(conn)
-        if file.content_type not in ("text/csv", "application/vnd.ms-excel", "application/csv"):
+
+        # ✅ Strict as spec
+        if file.content_type != "text/csv":
             raise ApiError(400, "Bad request", f"Invalid content_type: {file.content_type} (expected text/csv)")
 
         raw = await file.read()
@@ -343,7 +357,7 @@ async def admin_addpoints(req: Request, file: UploadFile = File(...)):
             cur.execute(
                 """
                 INSERT INTO Charger (charger_id, provider_name, lon, lat, status, cap, kwh_price, reservation_end_time, station_id)
-                VALUES (%s, %s, %s, %s, %s, %s, NULL, NULL, NULL)
+                VALUES (%s, %s, %s, %s, %s, %s, 0.0, NULL, NULL)
                 ON DUPLICATE KEY UPDATE
                     provider_name=VALUES(provider_name),
                     lon=VALUES(lon),
@@ -355,8 +369,7 @@ async def admin_addpoints(req: Request, file: UploadFile = File(...)):
             )
 
         conn.commit()
-
-        return Response(status_code=200)
+        return JSONResponse(status_code=200, content={})
     except ApiError:
         conn.rollback()
         raise
@@ -522,10 +535,8 @@ async def updpoint(req: Request, pointid: str, body: Dict[str, Any] = Body(...))
         row2 = _get_point_row(conn, pointid)
         return {
             "pointid": _as_str(pointid),
-            "status": _as_str(row2.get("status")) if row2 else (_validate_status(new_status) if new_status is not None else old_status),
-            "kwhprice": float(row2.get("kwh_price"))
-            if row2 and row2.get("kwh_price") is not None
-            else (float(new_price) if new_price is not None else None),
+            "status": _as_str(row2.get("status")) if row2 else (ns if new_status is not None else old_status),
+            "kwhprice": float(row2.get("kwh_price")) if row2 and row2.get("kwh_price") is not None else (float(new_price) if new_price is not None else None),
         }
     except ApiError:
         conn.rollback()
@@ -578,8 +589,7 @@ async def newsession(req: Request, body: Dict[str, Any] = Body(...)):
             (pointid, start_dt, end_dt, startsoc, endsoc, totalkwh, kwhprice, amount),
         )
         conn.commit()
-
-        return Response(status_code=200)
+        return JSONResponse(status_code=200, content={})
     except ApiError:
         conn.rollback()
         raise
