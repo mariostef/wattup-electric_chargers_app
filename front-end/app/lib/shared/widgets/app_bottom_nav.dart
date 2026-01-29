@@ -2,12 +2,12 @@ import 'package:flutter/material.dart';
 
 class AppBottomNav extends StatelessWidget {
   final int currentIndex;
-  final ValueChanged<int>? onTap;
+  final ValueChanged<int> onTap;
 
   const AppBottomNav({
     super.key,
     required this.currentIndex,
-    this.onTap,
+    required this.onTap,
   });
 
   @override
@@ -26,11 +26,7 @@ class AppBottomNav extends StatelessWidget {
           selectedIcon: Icon(Icons.bookmark),
           label: 'Saved',
         ),
-        NavigationDestination(
-          icon: Icon(Icons.history),
-          selectedIcon: Icon(Icons.history),
-          label: 'History',
-        ),
+        NavigationDestination(icon: Icon(Icons.history), label: 'History'),
         NavigationDestination(
           icon: Icon(Icons.person_outline),
           selectedIcon: Icon(Icons.person),
