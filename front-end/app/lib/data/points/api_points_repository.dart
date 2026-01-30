@@ -45,6 +45,7 @@ class ApiPointsRepository implements PointsRepository {
         myBookingId: m['myBookingId'] == null
             ? null
             : int.tryParse(m['myBookingId'].toString()),
+        myBookingStart: m['myBookingStart']?.toString(),
         myBookingEnd: m['myBookingEnd']?.toString(),
       );
     }).toList();

@@ -410,7 +410,8 @@ class _MapPageState extends State<MapPage> {
                       });
                 }
 
-                if (p.myActiveBooking && activeBooking == null) {
+                final myBookingActiveNow = _isBookingActiveNow(p);
+                if (myBookingActiveNow && activeBooking == null) {
                   activeBooking = ActiveBooking(
                     bookingId: p.myBookingId ?? 0,
                     start: DateTime.now(),
@@ -419,7 +420,7 @@ class _MapPageState extends State<MapPage> {
                 }
 
                 final statusLower = p.status.toLowerCase();
-                final canStart = statusLower == 'available' || p.myActiveBooking;
+                final canStart = statusLower == 'available' || myBookingActiveNow;
 
                 return GestureDetector(
                   onTap: () {},
@@ -590,10 +591,10 @@ class _MapPageState extends State<MapPage> {
                                                       'pointId': p.pointId,
                                                       'pricePerKwh':
                                                           p.kwhPrice ?? 0,
-                                                      if (p.myActiveBooking)
+                                                      if (myBookingActiveNow)
                                                         'bookingId':
                                                             p.myBookingId,
-                                                      if (p.myActiveBooking)
+                                                      if (myBookingActiveNow)
                                                         'bookingEnd':
                                                             p.myBookingEnd,
                                                       if (activeBooking !=
@@ -737,6 +738,14 @@ class _MapPageState extends State<MapPage> {
     } catch (_) {
       return null;
     }
+  }
+
+  bool _isBookingActiveNow(ChargingPoint p) {
+    final start = _parseTs(p.myBookingStart ?? '');
+    final end = _parseTs(p.myBookingEnd ?? '');
+    if (start == null || end == null) return false;
+    final now = DateTime.now();
+    return now.isAfter(start) && now.isBefore(end);
   }
 
   String _timeRemaining(String? end) {

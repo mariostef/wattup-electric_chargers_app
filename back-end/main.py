@@ -541,6 +541,23 @@ def _get_active_booking_for_user(conn, user_id: int, pointid: str) -> Optional[D
     return cur.fetchone()
 
 
+def _get_next_booking_for_user(conn, user_id: int, pointid: str) -> Optional[Dict[str, Any]]:
+    if not _table_exists(conn, "Booking"):
+        return None
+    cur = conn.cursor(dictionary=True)
+    cur.execute(
+        """
+        SELECT booking_id, start_time, end_time
+        FROM Booking
+        WHERE user_id=%s AND charger_id=%s AND status='booked' AND start_time > %s
+        ORDER BY start_time ASC
+        LIMIT 1
+        """,
+        (user_id, pointid, _now()),
+    )
+    return cur.fetchone()
+
+
 def _log_transition(conn, pointid: str, old_state: str, new_state: str, when: Optional[datetime] = None) -> None:
     old_s = _validate_status(old_state)
     new_s = _validate_status(new_state)
@@ -854,14 +871,24 @@ def get_points_full(req: Request, status: Optional[str] = None, format: str = "j
                 if my_b:
                     item["myActiveBooking"] = True
                     item["myBookingId"] = int(my_b.get("booking_id"))
+                    item["myBookingStart"] = _ts(my_b.get("start_time"))
                     item["myBookingEnd"] = _ts(my_b.get("end_time"))
                 else:
-                    item["myActiveBooking"] = False
-                    item["myBookingId"] = None
-                    item["myBookingEnd"] = ""
+                    next_my = _get_next_booking_for_user(conn, uid, _as_str(r.get("pointid")))
+                    if next_my:
+                        item["myActiveBooking"] = True
+                        item["myBookingId"] = int(next_my.get("booking_id"))
+                        item["myBookingStart"] = _ts(next_my.get("start_time"))
+                        item["myBookingEnd"] = _ts(next_my.get("end_time"))
+                    else:
+                        item["myActiveBooking"] = False
+                        item["myBookingId"] = None
+                        item["myBookingStart"] = ""
+                        item["myBookingEnd"] = ""
             else:
                 item["myActiveBooking"] = False
                 item["myBookingId"] = None
+                item["myBookingStart"] = ""
                 item["myBookingEnd"] = ""
             items.append(item)
 

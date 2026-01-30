@@ -14,6 +14,7 @@ class ChargingPoint {
   final String? nextBookingEnd;
   final bool myActiveBooking;
   final int? myBookingId;
+  final String? myBookingStart;
   final String? myBookingEnd;
 
   const ChargingPoint({
@@ -32,6 +33,7 @@ class ChargingPoint {
     this.nextBookingEnd,
     this.myActiveBooking = false,
     this.myBookingId,
+    this.myBookingStart,
     this.myBookingEnd,
   });
 
