@@ -5,6 +5,7 @@ import 'package:go_router/go_router.dart';
 import '../../app/config.dart';
 import '../../data/transactions/transactions_repository_factory.dart';
 import '../../data/transactions/transactions_repository.dart';
+import '../../data/transactions/transactions_refresh_store.dart';
 import '../../data/transactions/tx.dart';
 
 class TransactionHistoryPage extends StatefulWidget {
@@ -21,6 +22,7 @@ class _TransactionHistoryPageState extends State<TransactionHistoryPage> {
   List<Tx> _items = const [];
   String? _error;
   bool _loading = false;
+  late final VoidCallback _refreshListener;
 
   List<Tx> get _filtered {
     final all = _items;
@@ -60,7 +62,18 @@ class _TransactionHistoryPageState extends State<TransactionHistoryPage> {
   void initState() {
     super.initState();
     _repo = buildTransactionsRepository();
+    _refreshListener = () {
+      if (!mounted) return;
+      _load();
+    };
+    TransactionsRefreshStore.tick.addListener(_refreshListener);
     _load();
+  }
+
+  @override
+  void dispose() {
+    TransactionsRefreshStore.tick.removeListener(_refreshListener);
+    super.dispose();
   }
 
   void _load() {

@@ -16,6 +16,8 @@ from fastapi.responses import JSONResponse, PlainTextResponse
 PROVIDER_NAME = os.getenv("PROVIDER_NAME", "WattUP")
 RESET_POINTS_JSON_PATH = os.getenv("RESET_POINTS_JSON_PATH", "database/resetpoints.json")
 MAX_RESERVE_MINUTES = int(os.getenv("MAX_RESERVE_MINUTES", "60"))
+DEFAULT_KWH_PRICE = float(os.getenv("DEFAULT_KWH_PRICE", "0.45"))
+DEFAULT_CAP_KW = int(os.getenv("DEFAULT_CAP_KW", "22"))
 
 DB_HOST = os.getenv("DB_HOST", "127.0.0.1")
 DB_PORT = int(os.getenv("DB_PORT", "3306"))
@@ -241,6 +243,17 @@ def _point_to_points_item(row: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def _point_to_points_compact_item(row: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "providerName": _as_str(row.get("provider_name") or PROVIDER_NAME),
+        "pointid": _as_str(row["pointid"]),
+        "lon": _as_str(row.get("lon")),
+        "lat": _as_str(row.get("lat")),
+        "status": _as_str(row.get("status")),
+        "cap": int(row["cap"]) if row.get("cap") is not None else None,
+    }
+
+
 def _point_to_point_item(row: Dict[str, Any]) -> Dict[str, Any]:
     reservation_end = row.get("reservation_end_time")
 
@@ -259,6 +272,171 @@ def _point_to_point_item(row: Dict[str, Any]) -> Dict[str, Any]:
         "reservationendtime": reservation_end_s,
         "kwhprice": float(row["kwh_price"]) if row.get("kwh_price") is not None else None,
     }
+
+
+def _fetch_points_rows(conn, status: Optional[str]) -> List[Dict[str, Any]]:
+    cur = conn.cursor(dictionary=True)
+
+    if status:
+        raw = [x.strip() for x in str(status).split(",") if x.strip()]
+        statuses = [_validate_status(x) for x in raw]
+        if len(statuses) == 1:
+            cur.execute(
+                """
+            SELECT
+                c.charger_id AS pointid,
+                c.provider_name,
+                c.lon,
+                c.lat,
+                c.status,
+                c.cap,
+                c.kwh_price,
+                c.reservation_end_time,
+                c.station_id,
+                s.name AS station_name,
+                s.address AS station_address
+            FROM Charger c
+            LEFT JOIN Station s ON s.station_id = c.station_id
+            WHERE c.status = %s
+            ORDER BY c.charger_id
+                """,
+                (statuses[0],),
+            )
+        else:
+            placeholders = ",".join(["%s"] * len(statuses))
+            cur.execute(
+                f"""
+                SELECT
+                    c.charger_id AS pointid,
+                    c.provider_name,
+                    c.lon,
+                    c.lat,
+                    c.status,
+                    c.cap,
+                    c.kwh_price,
+                    c.reservation_end_time,
+                    c.station_id,
+                    s.name AS station_name,
+                    s.address AS station_address
+                FROM Charger c
+                LEFT JOIN Station s ON s.station_id = c.station_id
+                WHERE c.status IN ({placeholders})
+                ORDER BY c.charger_id
+                """,
+                tuple(statuses),
+            )
+    else:
+        cur.execute(
+            """
+            SELECT
+                c.charger_id AS pointid,
+                c.provider_name,
+                c.lon,
+                c.lat,
+                c.status,
+                c.cap,
+                c.kwh_price,
+                c.reservation_end_time,
+                c.station_id,
+                s.name AS station_name,
+                s.address AS station_address
+            FROM Charger c
+            LEFT JOIN Station s ON s.station_id = c.station_id
+            ORDER BY c.charger_id
+            """
+        )
+
+    rows = cur.fetchall()
+
+    # refresh state for expired reservations and active bookings
+    booking_enabled = _table_exists(conn, "Booking")
+    refreshed: List[Dict[str, Any]] = []
+    for r in rows:
+        pointid = _as_str(r.get("pointid"))
+        reservation_end = r.get("reservation_end_time")
+        now = _now()
+
+        # auto-release if reservation expired
+        if r.get("status") in {"reserved", "charging"} and reservation_end is not None:
+            if reservation_end <= now:
+                cur.execute(
+                    "UPDATE Charger SET status='available', reservation_end_time=NULL WHERE charger_id=%s",
+                    (pointid,),
+                )
+                r["status"] = "available"
+                r["reservation_end_time"] = None
+
+        # if charging without reservation window, cap to max minutes
+        if r.get("status") == "charging" and r.get("reservation_end_time") is None:
+            cur.execute(
+                "UPDATE Charger SET reservation_end_time=%s WHERE charger_id=%s",
+                (_now() + timedelta(minutes=MAX_RESERVE_MINUTES), pointid),
+            )
+            r["reservation_end_time"] = _now() + timedelta(minutes=MAX_RESERVE_MINUTES)
+
+        # enforce active booking window as reserved
+        if booking_enabled:
+            active_booking = _get_active_booking(conn, pointid)
+            if active_booking:
+                end_t = active_booking.get("end_time")
+                if r.get("status") != "reserved" or r.get("reservation_end_time") != end_t:
+                    cur.execute(
+                        "UPDATE Charger SET status='reserved', reservation_end_time=%s WHERE charger_id=%s",
+                        (end_t, pointid),
+                    )
+                    r["status"] = "reserved"
+                    r["reservation_end_time"] = end_t
+        refreshed.append(r)
+
+    conn.commit()
+    return refreshed
+
+
+def _fetch_stations_for_match(conn) -> List[Dict[str, Any]]:
+    cur = conn.cursor(dictionary=True)
+    cur.execute("SELECT station_id, latitude, longitude FROM Station")
+    return cur.fetchall()
+
+
+def _nearest_station_id(stations: List[Dict[str, Any]], lon: Optional[float], lat: Optional[float]) -> Optional[int]:
+    if lon is None or lat is None or not stations:
+        return None
+    best_id = None
+    best_dist = None
+    for s in stations:
+        try:
+            slat = float(s.get("latitude"))
+            slon = float(s.get("longitude"))
+        except Exception:
+            continue
+        d = (slat - lat) ** 2 + (slon - lon) ** 2
+        if best_dist is None or d < best_dist:
+            best_dist = d
+            best_id = s.get("station_id")
+    return int(best_id) if best_id is not None else None
+
+
+def _load_station_map(full_json_path: str) -> Dict[int, Dict[str, Any]]:
+    try:
+        if not os.path.exists(full_json_path):
+            return {}
+        with open(full_json_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if not isinstance(data, dict):
+            return {}
+        stations = data.get("stations", [])
+        if not isinstance(stations, list):
+            return {}
+        out: Dict[int, Dict[str, Any]] = {}
+        for st in stations:
+            try:
+                sid = int(st.get("station_id"))
+            except Exception:
+                continue
+            out[sid] = st
+        return out
+    except Exception:
+        return {}
 
 
 def _charger_to_connector_item(row: Dict[str, Any]) -> Dict[str, Any]:
@@ -418,11 +596,78 @@ def admin_resetpoints(req: Request):
             raise ApiError(400, "Bad request", "resetpoints.json must contain a JSON array")
 
         cur = conn.cursor()
+        stations = _fetch_stations_for_match(conn)
+        station_ids = {int(s.get("station_id")) for s in stations if s.get("station_id") is not None}
+        full_path = os.path.join(os.path.dirname(path), "resetpoints_full.json")
+        station_map = _load_station_map(full_path)
+
+        # Collect station coords from items for fallback station creation.
+        station_coords: Dict[int, Tuple[float, float]] = {}
+        for item in data:
+            if not isinstance(item, dict):
+                continue
+            sid_raw = item.get("station_id", item.get("stationId"))
+            if sid_raw in (None, ""):
+                continue
+            try:
+                sid = int(sid_raw)
+            except Exception:
+                continue
+            if sid in station_coords:
+                continue
+            try:
+                lon = float(item.get("lon"))
+                lat = float(item.get("lat"))
+                station_coords[sid] = (lat, lon)
+            except Exception:
+                continue
+
+        # Ensure stations exist for any station_id present in resetpoints.json
+        for sid in sorted(station_coords.keys()):
+            if sid in station_ids:
+                continue
+            st = station_map.get(sid)
+            if st:
+                name = _as_str(st.get("name") or f"Station {sid}")
+                address = st.get("address")
+                city = st.get("city")
+                lat = float(st.get("latitude") or station_coords[sid][0])
+                lon = float(st.get("longitude") or station_coords[sid][1])
+                operator_name = st.get("operator_name")
+                status = 1 if st.get("status") in (True, 1, "1") else 0
+            else:
+                name = f"Station {sid}"
+                address = None
+                city = None
+                lat, lon = station_coords[sid]
+                operator_name = None
+                status = 1
+            cur.execute(
+                """
+                INSERT INTO Station (station_id, name, address, city, latitude, longitude, operator_name, status)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                ON DUPLICATE KEY UPDATE
+                    name=VALUES(name),
+                    address=VALUES(address),
+                    city=VALUES(city),
+                    latitude=VALUES(latitude),
+                    longitude=VALUES(longitude),
+                    operator_name=VALUES(operator_name),
+                    status=VALUES(status)
+                """,
+                (sid, name, address, city, lat, lon, operator_name, status),
+            )
+            station_ids.add(sid)
 
         # ✅ Ensure reset makes DB match the JSON exactly
+        # Some schemas have FK constraints (e.g., PointStatusLog -> Charger).
+        cur.execute("SET FOREIGN_KEY_CHECKS=0")
         cur.execute("TRUNCATE TABLE PointStatusTransition")
+        if _table_exists(conn, "PointStatusLog"):
+            cur.execute("TRUNCATE TABLE PointStatusLog")
         cur.execute("TRUNCATE TABLE ChargingEvent")
         cur.execute("TRUNCATE TABLE Charger")
+        cur.execute("SET FOREIGN_KEY_CHECKS=1")
 
         for item in data:
             if not isinstance(item, dict):
@@ -436,15 +681,36 @@ def admin_resetpoints(req: Request):
             lat = item.get("lat")
             status = _validate_status(item.get("status"))
             cap = item.get("cap")
-            cap_i = int(cap) if cap not in (None, "") else None
+            cap_i = int(cap) if cap not in (None, "") else DEFAULT_CAP_KW
+            station_id = item.get("station_id", item.get("stationId", None))
+            try:
+                station_id_i = int(station_id) if station_id not in (None, "") else None
+            except Exception:
+                station_id_i = None
+            if station_id_i is None:
+                try:
+                    station_id_i = _nearest_station_id(
+                        stations,
+                        float(lon) if lon not in (None, "") else None,
+                        float(lat) if lat not in (None, "") else None,
+                    )
+                except Exception:
+                    station_id_i = None
+            if station_id_i is not None and station_id_i not in station_ids:
+                station_id_i = None
 
             cur.execute(
                 """
                 INSERT INTO Charger (charger_id, provider_name, lon, lat, status, cap, kwh_price, reservation_end_time, station_id)
-                VALUES (%s, %s, %s, %s, %s, %s, 0.0, NULL, NULL)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, NULL, NULL)
                 """,
-                (pointid, PROVIDER_NAME, lon, lat, status, cap_i),
+                (pointid, PROVIDER_NAME, lon, lat, status, cap_i, DEFAULT_KWH_PRICE),
             )
+            if station_id_i is not None:
+                cur.execute(
+                    "UPDATE Charger SET station_id=%s WHERE charger_id=%s",
+                    (station_id_i, pointid),
+                )
 
         conn.commit()
         # ✅ Success code per spec: 200
@@ -478,6 +744,8 @@ async def admin_addpoints(req: Request, file: UploadFile = File(...)):
             raise ApiError(400, "Bad request", f"CSV must include columns: {sorted(required)}")
 
         cur = conn.cursor()
+        stations = _fetch_stations_for_match(conn)
+        station_ids = {int(s.get("station_id")) for s in stations if s.get("station_id") is not None}
         for row in reader:
             pointid = _as_str(row.get("pointid")).strip()
             if not pointid:
@@ -487,21 +755,43 @@ async def admin_addpoints(req: Request, file: UploadFile = File(...)):
             lat = row.get("lat")
             status = _validate_status(row.get("status"))
             cap = row.get("cap")
-            cap_i = int(float(cap)) if cap not in (None, "") else None
+            cap_i = int(float(cap)) if cap not in (None, "") else DEFAULT_CAP_KW
+            station_id = row.get("station_id") or row.get("stationId")
+            try:
+                station_id_i = int(station_id) if station_id not in (None, "") else None
+            except Exception:
+                station_id_i = None
+            if station_id_i is None:
+                try:
+                    station_id_i = _nearest_station_id(
+                        stations,
+                        float(lon) if lon not in (None, "") else None,
+                        float(lat) if lat not in (None, "") else None,
+                    )
+                except Exception:
+                    station_id_i = None
+            if station_id_i is not None and station_id_i not in station_ids:
+                station_id_i = None
 
             cur.execute(
                 """
                 INSERT INTO Charger (charger_id, provider_name, lon, lat, status, cap, kwh_price, reservation_end_time, station_id)
-                VALUES (%s, %s, %s, %s, %s, %s, 0.0, NULL, NULL)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, NULL, NULL)
                 ON DUPLICATE KEY UPDATE
                     provider_name=VALUES(provider_name),
                     lon=VALUES(lon),
                     lat=VALUES(lat),
                     status=VALUES(status),
-                    cap=VALUES(cap)
+                    cap=VALUES(cap),
+                    kwh_price=VALUES(kwh_price)
                 """,
-                (pointid, PROVIDER_NAME, lon, lat, status, cap_i),
+                (pointid, PROVIDER_NAME, lon, lat, status, cap_i, DEFAULT_KWH_PRICE),
             )
+            if station_id_i is not None:
+                cur.execute(
+                    "UPDATE Charger SET station_id=%s WHERE charger_id=%s",
+                    (station_id_i, pointid),
+                )
 
         conn.commit()
         return JSONResponse(status_code=200, content={})
@@ -520,121 +810,30 @@ def get_points(req: Request, status: Optional[str] = None, format: str = "json",
     conn = _get_conn()
     try:
         _require_schema(conn)
-        cur = conn.cursor(dictionary=True)
+        refreshed = _fetch_points_rows(conn, status)
+        items = [_point_to_points_compact_item(r) for r in refreshed]
 
-        if status:
-            raw = [x.strip() for x in str(status).split(",") if x.strip()]
-            statuses = [_validate_status(x) for x in raw]
-            if len(statuses) == 1:
-                cur.execute(
-                    """
-                SELECT
-                    c.charger_id AS pointid,
-                    c.provider_name,
-                    c.lon,
-                    c.lat,
-                    c.status,
-                    c.cap,
-                    c.kwh_price,
-                    c.reservation_end_time,
-                    c.station_id,
-                    s.name AS station_name,
-                    s.address AS station_address
-                FROM Charger c
-                LEFT JOIN Station s ON s.station_id = c.station_id
-                WHERE c.status = %s
-                ORDER BY c.charger_id
-                    """,
-                    (statuses[0],),
-                )
-            else:
-                placeholders = ",".join(["%s"] * len(statuses))
-                cur.execute(
-                    f"""
-                    SELECT
-                        c.charger_id AS pointid,
-                        c.provider_name,
-                        c.lon,
-                        c.lat,
-                        c.status,
-                        c.cap,
-                        c.kwh_price,
-                        c.reservation_end_time,
-                        c.station_id,
-                        s.name AS station_name,
-                        s.address AS station_address
-                    FROM Charger c
-                    LEFT JOIN Station s ON s.station_id = c.station_id
-                    WHERE c.status IN ({placeholders})
-                    ORDER BY c.charger_id
-                    """,
-                    tuple(statuses),
-                )
-        else:
-            cur.execute(
-                """
-                SELECT
-                    c.charger_id AS pointid,
-                    c.provider_name,
-                    c.lon,
-                    c.lat,
-                    c.status,
-                    c.cap,
-                    c.kwh_price,
-                    c.reservation_end_time,
-                    c.station_id,
-                    s.name AS station_name,
-                    s.address AS station_address
-                FROM Charger c
-                LEFT JOIN Station s ON s.station_id = c.station_id
-                ORDER BY c.charger_id
-                """
-            )
+        if format.lower() == "csv":
+            fieldnames = ["providerName", "pointid", "lon", "lat", "status", "cap"]
+            return _csv_response(items, fieldnames)
 
-        rows = cur.fetchall()
+        return items
+    except ApiError:
+        raise
+    except Exception as e:
+        raise ApiError(500, "Internal server error", repr(e))
+    finally:
+        conn.close()
 
-        # refresh state for expired reservations and active bookings
+
+@app.get("/api/points_full")
+def get_points_full(req: Request, status: Optional[str] = None, format: str = "json", user_id: Optional[int] = None):
+    conn = _get_conn()
+    try:
+        _require_schema(conn)
+        refreshed = _fetch_points_rows(conn, status)
+
         booking_enabled = _table_exists(conn, "Booking")
-        refreshed = []
-        for r in rows:
-            pointid = _as_str(r.get("pointid"))
-            reservation_end = r.get("reservation_end_time")
-            now = _now()
-
-            # auto-release if reservation expired
-            if r.get("status") in {"reserved", "charging"} and reservation_end is not None:
-                if reservation_end <= now:
-                    cur.execute(
-                        "UPDATE Charger SET status='available', reservation_end_time=NULL WHERE charger_id=%s",
-                        (pointid,),
-                    )
-                    r["status"] = "available"
-                    r["reservation_end_time"] = None
-
-            # if charging without reservation window, cap to max minutes
-            if r.get("status") == "charging" and r.get("reservation_end_time") is None:
-                cur.execute(
-                    "UPDATE Charger SET reservation_end_time=%s WHERE charger_id=%s",
-                    (_now() + timedelta(minutes=MAX_RESERVE_MINUTES), pointid),
-                )
-                r["reservation_end_time"] = _now() + timedelta(minutes=MAX_RESERVE_MINUTES)
-
-            # enforce active booking window as reserved
-            if booking_enabled:
-                active_booking = _get_active_booking(conn, pointid)
-                if active_booking:
-                    end_t = active_booking.get("end_time")
-                    if r.get("status") != "reserved" or r.get("reservation_end_time") != end_t:
-                        cur.execute(
-                            "UPDATE Charger SET status='reserved', reservation_end_time=%s WHERE charger_id=%s",
-                            (end_t, pointid),
-                        )
-                        r["status"] = "reserved"
-                        r["reservation_end_time"] = end_t
-            refreshed.append(r)
-
-        conn.commit()
-
         uid = int(user_id) if user_id is not None else None
         items = []
         for r in refreshed:

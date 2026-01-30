@@ -4,6 +4,7 @@ import 'package:go_router/go_router.dart';
 import '../../app/config.dart';
 import '../../data/charging/charging_api_factory.dart';
 import '../../data/points/points_refresh_store.dart';
+import '../../data/transactions/transactions_refresh_store.dart';
 
 class PaymentScreen extends StatefulWidget {
   const PaymentScreen({super.key});
@@ -130,6 +131,7 @@ class _PaymentScreenState extends State<PaymentScreen> {
                   onPressed: loading
                       ? null
                       : () async {
+                          if (loading) return;
                           setState(() {
                             loading = true;
                             error = null;
@@ -164,6 +166,7 @@ class _PaymentScreenState extends State<PaymentScreen> {
 
                             if (!mounted) return;
                             PointsRefreshStore.refresh();
+                            TransactionsRefreshStore.refresh();
                             context.push(
                               '/rating',
                               extra: {

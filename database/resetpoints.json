@@ -1,72 +1,162 @@
 [
-    {
-        "pointid": "CHG-1000",
-        "lon": 23.4815,
-        "lat": 40.224085,
-        "status": "available",
-        "cap": 50
-    },
-    {
-        "pointid": "CHG-1001",
-        "lon": 21.786906,
-        "lat": 38.719888,
-        "status": "available",
-        "cap": 22
-    },
-    {
-        "pointid": "CHG-1002",
-        "lon": 23.4815,
-        "lat": 40.224085,
-        "status": "available",
-        "cap": 150
-    },
-    {
-        "pointid": "CHG-1003",
-        "lon": 23.4815,
-        "lat": 40.224085,
-        "status": "malfunction",
-        "cap": 150
-    },
-    {
-        "pointid": "CHG-1004",
-        "lon": 21.786906,
-        "lat": 38.719888,
-        "status": "available",
-        "cap": 50
-    },
-    {
-        "pointid": "CHG-1005",
-        "lon": 23.4815,
-        "lat": 40.224085,
-        "status": "available",
-        "cap": 50
-    },
-    {
-        "pointid": "CHG-1006",
-        "lon": 23.586161,
-        "lat": 38.080019,
-        "status": "available",
-        "cap": 50
-    },
-    {
-        "pointid": "CHG-1007",
-        "lon": 21.968148,
-        "lat": 39.086375,
-        "status": "available",
-        "cap": 22
-    },
-    {
-        "pointid": "CHG-1008",
-        "lon": 21.567137,
-        "lat": 40.064792,
-        "status": "available",
-        "cap": 350
-    },
-    {
-        "pointid": "CHG-1009",
-        "lon": 21.567137,
-        "lat": 40.064792,
-        "status": "available",
-        "cap": 150
-    }
+  {
+    "pointid": "4704813",
+    "lon": 23.86992919657907,
+    "lat": 37.87398984775248,
+    "status": "available",
+    "cap": null,
+    "station_id": 984769
+  },
+  {
+    "pointid": "3508687",
+    "lon": 24.056047755142657,
+    "lat": 37.71138688202372,
+    "status": "available",
+    "cap": null,
+    "station_id": 601404
+  },
+  {
+    "pointid": "3508688",
+    "lon": 24.056047755142657,
+    "lat": 37.71138688202372,
+    "status": "available",
+    "cap": null,
+    "station_id": 601404
+  },
+  {
+    "pointid": "3596378",
+    "lon": 24.056047755142657,
+    "lat": 37.71138688202372,
+    "status": "available",
+    "cap": null,
+    "station_id": 601404
+  },
+  {
+    "pointid": "3596379",
+    "lon": 24.056047755142657,
+    "lat": 37.71138688202372,
+    "status": "available",
+    "cap": null,
+    "station_id": 601404
+  },
+  {
+    "pointid": "4429403",
+    "lon": 23.870601,
+    "lat": 37.799465,
+    "status": "available",
+    "cap": 22,
+    "station_id": 360407
+  },
+  {
+    "pointid": "4429436",
+    "lon": 23.870601,
+    "lat": 37.799465,
+    "status": "available",
+    "cap": 22,
+    "station_id": 360407
+  },
+  {
+    "pointid": "2602743",
+    "lon": 23.876094,
+    "lat": 37.883348,
+    "status": "available",
+    "cap": null,
+    "station_id": 413544
+  },
+  {
+    "pointid": "2602744",
+    "lon": 23.876094,
+    "lat": 37.883348,
+    "status": "available",
+    "cap": null,
+    "station_id": 413544
+  },
+  {
+    "pointid": "2602745",
+    "lon": 23.876094,
+    "lat": 37.883348,
+    "status": "available",
+    "cap": null,
+    "station_id": 413544
+  },
+  {
+    "pointid": "5081745",
+    "lon": 23.876094,
+    "lat": 37.883348,
+    "status": "available",
+    "cap": null,
+    "station_id": 413544
+  },
+  {
+    "pointid": "5081746",
+    "lon": 23.876094,
+    "lat": 37.883348,
+    "status": "available",
+    "cap": null,
+    "station_id": 413544
+  },
+  {
+    "pointid": "4865048",
+    "lon": 23.994946964085102,
+    "lat": 37.89157243726016,
+    "status": "available",
+    "cap": null,
+    "station_id": 1149587
+  },
+  {
+    "pointid": "4865049",
+    "lon": 23.994946964085102,
+    "lat": 37.89157243726016,
+    "status": "available",
+    "cap": null,
+    "station_id": 1149587
+  },
+  {
+    "pointid": "4865050",
+    "lon": 23.994946964085102,
+    "lat": 37.89157243726016,
+    "status": "available",
+    "cap": null,
+    "station_id": 1149587
+  },
+  {
+    "pointid": "4618679",
+    "lon": 23.94373197926534,
+    "lat": 37.937527904171695,
+    "status": "available",
+    "cap": null,
+    "station_id": 909918
+  },
+  {
+    "pointid": "4618680",
+    "lon": 23.94373197926534,
+    "lat": 37.937527904171695,
+    "status": "available",
+    "cap": null,
+    "station_id": 909918
+  },
+  {
+    "pointid": "4618681",
+    "lon": 23.94373197926534,
+    "lat": 37.937527904171695,
+    "status": "available",
+    "cap": null,
+    "station_id": 909918
+  },
+  {
+    "pointid": "4618682",
+    "lon": 23.94373197926534,
+    "lat": 37.937527904171695,
+    "status": "available",
+    "cap": null,
+    "station_id": 909918
+  },
+  {
+    "pointid": "4618683",
+    "lon": 23.94373197926534,
+    "lat": 37.937527904171695,
+    "status": "available",
+    "cap": null,
+    "station_id": 909918
+  }
 ]

@@ -10,7 +10,7 @@ class ApiPointsRepository implements PointsRepository {
   @override
   Future<List<ChargingPoint>> fetchPoints({String? status, int? userId}) async {
     final res = await client.dio.get(
-      '/api/points',
+      '/api/points_full',
       queryParameters: {
         if (status != null) 'status': status,
         if (userId != null) 'user_id': userId,
@@ -22,13 +22,16 @@ class ApiPointsRepository implements PointsRepository {
 
     return data.map<ChargingPoint>((e) {
       final m = e as Map<String, dynamic>;
+      final lon = double.tryParse(m['lon']?.toString() ?? '');
+      final lat = double.tryParse(m['lat']?.toString() ?? '');
+      final cap = int.tryParse(m['cap']?.toString() ?? '');
       return ChargingPoint(
         providerName: (m['providerName'] ?? '').toString(),
         pointId: (m['pointid'] ?? '').toString(),
-        lon: double.parse(m['lon'].toString()),
-        lat: double.parse(m['lat'].toString()),
+        lon: lon ?? 0.0,
+        lat: lat ?? 0.0,
         status: (m['status'] ?? '').toString(),
-        cap: int.parse(m['cap'].toString()),
+        cap: cap ?? 0,
         stationId: m['stationId']?.toString(),
         stationName: m['stationName']?.toString(),
         stationAddress: m['stationAddress']?.toString(),
