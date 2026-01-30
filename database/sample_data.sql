@@ -86,5 +86,56 @@ INSERT INTO ChargingEvent (pointid, starttime, endtime, startsoc, endsoc, totalk
 ('CHG-1000', '2026-01-03 12:20:00', '2026-01-03 12:49:00', 30, 71, 79.216, 0.446, 36.19),
 ('CHG-1006', '2025-12-29 13:57:00', '2025-12-29 15:52:00', 47, 91,  7.358, 0.473,  3.71);
 
+-- Transactions (for history)
+INSERT INTO Transaction (transaction_id, user_id, session_id, payment_method, amount, type, status, provider_reference) VALUES
+(1, 7, NULL, 'Visa **** 1284', 36.19, 'charge', 'charged', 'demo'),
+(2, 9, NULL, 'Apple Pay', 29.06, 'charge', 'charged', 'demo'),
+(3, 1, NULL, 'Visa **** 1284', 10.91, 'charge', 'refunded', 'demo');
+
+UPDATE ChargingSession SET transaction_id = 1 WHERE session_id = 6;
+UPDATE ChargingSession SET transaction_id = 2 WHERE session_id = 10;
+UPDATE ChargingSession SET transaction_id = 3 WHERE session_id = 14;
+
+UPDATE Transaction SET session_id = 6 WHERE transaction_id = 1;
+UPDATE Transaction SET session_id = 10 WHERE transaction_id = 2;
+UPDATE Transaction SET session_id = 14 WHERE transaction_id = 3;
+
+-- History
+INSERT INTO History
+(user_id, session_id, started_at, ended_at, duration_minutes, station_name, charger_label, energy_kwh, price_per_kwh, total_cost, result_status, stop_reason, transaction_id, payment_status)
+VALUES
+(7, 6, '2026-01-03 12:20:00', '2026-01-03 12:49:00', 29, 'Station Αλεξανδρούπολη', 'CHG-1000', 79.216, 0.446, 36.19, 'completed', 'user_stop', 1, 'charged'),
+(9, 10, '2025-12-09 02:25:54', '2025-12-09 03:12:54', 47, 'Station Αλεξανδρούπολη', 'CHG-1005', 76.171, 0.374, 29.06, 'completed', 'battery_full', 2, 'charged'),
+(1, 14, '2025-12-07 13:56:26', '2025-12-07 15:32:26', 96, 'Station Φλώρινα', 'CHG-1006', 40.065, 0.289, 10.91, 'cancelled', 'user_stop', 3, 'refunded');
+
+-- Ratings
+INSERT INTO Rating (user_id, station_id, charger_id, rating, comment, created_at) VALUES
+(7, 4, 'CHG-1000', 5, 'Great experience', '2026-01-03 13:00:00'),
+(9, 4, 'CHG-1005', 4, 'Fast charge', '2025-12-09 04:00:00'),
+(1, 5, 'CHG-1006', 3, 'Average', '2025-12-07 16:00:00');
+
+-- Bookings
+INSERT INTO Booking (user_id, station_id, charger_id, start_time, end_time, status) VALUES
+(1, 4, 'CHG-1000', '2026-01-30 10:00:00', '2026-01-30 10:45:00', 'booked'),
+(6, 4, 'CHG-1000', '2026-02-05 18:00:00', '2026-02-05 18:45:00', 'booked'),
+(2, 3, 'CHG-1001', '2026-01-31 09:00:00', '2026-01-31 09:45:00', 'booked'),
+(8, 3, 'CHG-1001', '2026-02-12 16:30:00', '2026-02-12 17:15:00', 'booked'),
+(3, 4, 'CHG-1002', '2026-02-01 11:00:00', '2026-02-01 11:30:00', 'booked'),
+(9, 4, 'CHG-1002', '2026-02-14 20:00:00', '2026-02-14 20:45:00', 'booked'),
+(4, 4, 'CHG-1003', '2026-02-02 08:30:00', '2026-02-02 09:15:00', 'booked'),
+(7, 4, 'CHG-1003', '2026-02-18 12:00:00', '2026-02-18 12:45:00', 'booked'),
+(5, 3, 'CHG-1004', '2026-02-03 13:00:00', '2026-02-03 13:45:00', 'booked'),
+(10, 3, 'CHG-1004', '2026-02-19 17:00:00', '2026-02-19 17:45:00', 'booked'),
+(1, 4, 'CHG-1005', '2026-02-04 14:00:00', '2026-02-04 14:45:00', 'booked'),
+(9, 4, 'CHG-1005', '2026-02-10 10:00:00', '2026-02-10 10:45:00', 'booked'),
+(2, 5, 'CHG-1006', '2026-02-06 09:30:00', '2026-02-06 10:15:00', 'booked'),
+(6, 5, 'CHG-1006', '2026-02-16 18:00:00', '2026-02-16 18:45:00', 'booked'),
+(3, 2, 'CHG-1007', '2026-02-07 11:00:00', '2026-02-07 11:45:00', 'booked'),
+(7, 2, 'CHG-1007', '2026-02-20 15:00:00', '2026-02-20 15:45:00', 'booked'),
+(1, 1, 'CHG-1008', '2026-01-30 09:30:00', '2026-01-30 10:15:00', 'booked'),
+(4, 1, 'CHG-1008', '2026-02-08 12:00:00', '2026-02-08 12:45:00', 'booked'),
+(5, 1, 'CHG-1009', '2026-01-30 19:00:00', '2026-01-30 19:45:00', 'booked'),
+(8, 1, 'CHG-1009', '2026-02-11 08:00:00', '2026-02-11 08:45:00', 'booked');
+
 COMMIT;
 SET FOREIGN_KEY_CHECKS=1;

@@ -129,6 +129,11 @@ class ProfilePage extends StatelessWidget {
                 context.push('/statistics');
               },
             ),
+            _ActionTile(
+              icon: Icons.calendar_today,
+              title: 'My Booking',
+              onTap: () => context.push('/my-bookings'),
+            ),
 
             const SizedBox(height: 18),
 

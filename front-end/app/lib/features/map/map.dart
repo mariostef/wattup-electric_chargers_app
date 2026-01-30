@@ -6,8 +6,16 @@ import 'package:geolocator/geolocator.dart';
 import 'package:go_router/go_router.dart';
 import 'package:latlong2/latlong.dart';
 
-import 'filters.dart';
+import '../../app/config.dart';
+import '../../data/bookings/booking_api_factory.dart';
+import '../../data/bookings/booking_models.dart';
+import '../../data/points/charging_point.dart';
+import '../../data/points/points_repository_factory.dart';
+import '../../data/points/point_selection_store.dart';
+import '../../data/points/points_refresh_store.dart';
 import '../../data/mock_stations.dart';
+import 'filters.dart';
+import 'map_controller.dart' as points;
 
 class MapPage extends StatefulWidget {
   const MapPage({super.key});
@@ -20,6 +28,11 @@ class _MapPageState extends State<MapPage> {
   MapFilters filters = MapFilters.defaults();
 
   final MapController mapController = MapController();
+  late final points.MapController pointsController;
+  late final ValueNotifier<ChargingPoint?> _selectedPoint;
+  String? _selectedPointId;
+  bool _sheetOpen = false;
+  Timer? _pollTimer;
 
   LatLng? _myLatLng;
   double? _accuracyMeters;
@@ -31,14 +44,71 @@ class _MapPageState extends State<MapPage> {
   void initState() {
     super.initState();
     _startLiveLocation();
+    pointsController = points.MapController(buildPointsRepository());
+    pointsController.addListener(_onPointsChanged);
+    _selectedPoint = PointSelectionStore.selected;
+    _selectedPoint.addListener(_onSelectedPoint);
+    PointsRefreshStore.tick.addListener(_onRefreshRequested);
+    _loadPoints();
+    _pollTimer = Timer.periodic(const Duration(seconds: 10), (_) {
+      if (!mounted) return;
+      _loadPoints();
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) => _onSelectedPoint());
   }
 
   @override
   void dispose() {
     _posSub?.cancel();
+    pointsController.removeListener(_onPointsChanged);
+    _selectedPoint.removeListener(_onSelectedPoint);
+    PointsRefreshStore.tick.removeListener(_onRefreshRequested);
+    _pollTimer?.cancel();
     super.dispose();
   }
 
+  void _onPointsChanged() {
+    if (!mounted) return;
+    setState(() {});
+  }
+
+  void _onSelectedPoint() {
+    final point = _selectedPoint.value;
+    if (point == null) return;
+    final latest = _findPointById(point.pointId) ?? point;
+    setState(() => _selectedPointId = latest.pointId);
+    mapController.move(LatLng(latest.lat, latest.lon), 15);
+    if (_sheetOpen) return;
+    _sheetOpen = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      await _openChargerSheet(
+        context,
+        latest,
+        distanceKm: _distanceKmForPoint(_myLatLng, point),
+      );
+      if (!mounted) return;
+      _sheetOpen = false;
+      PointSelectionStore.clear();
+    });
+  }
+
+  ChargingPoint? _findPointById(String id) {
+    for (final p in pointsController.points) {
+      if (p.pointId == id) return p;
+    }
+    return null;
+  }
+
+  void _loadPoints() {
+    pointsController.load(
+      status: filters.statusParam(),
+      userId: AppConfig.userId,
+    );
+  }
+
+  void _onRefreshRequested() {
+    _loadPoints();
+  }
   Future<void> _startLiveLocation() async {
     final serviceEnabled = await Geolocator.isLocationServiceEnabled();
     if (!serviceEnabled) return;
@@ -109,6 +179,8 @@ class _MapPageState extends State<MapPage> {
 
   @override
   Widget build(BuildContext context) {
+    final points = _applyFilters(pointsController.points, filters);
+
     return Scaffold(
       // ❌ ΟΧΙ bottomNavigationBar εδώ (το βάζει ο TabsScaffold)
       body: SafeArea(
@@ -117,26 +189,52 @@ class _MapPageState extends State<MapPage> {
             const SizedBox(height: 10),
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: Row(
+              child: Stack(
+                alignment: Alignment.centerRight,
                 children: [
-                  Expanded(
-                    child: _SearchBar(
-                      hint: 'Search station',
-                      onTap: () => context.go('/map/stations'),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: _SearchBar(
+                          hint: 'Search charger',
+                          onTap: () => context.go(
+                            '/map/stations',
+                            extra: {'filters': filters},
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      _CircleIconButton(
+                        icon: Icons.filter_list,
+                        onTap: () async {
+                          final result = await showFilters(
+                            context,
+                            initial: filters,
+                          );
+                          if (!mounted) return;
+                          if (result != null) {
+                            setState(() => filters = result);
+                            _loadPoints();
+                          }
+                        },
+                      ),
+                    ],
+                  ),
+                  if (pointsController.loading)
+                    const Positioned(
+                      top: 0,
+                      right: 0,
+                      child: _StatusPill(label: 'Loading chargers...'),
                     ),
-                  ),
-                  const SizedBox(width: 10),
-                  _CircleIconButton(
-                    icon: Icons.filter_list,
-                    onTap: () async {
-                      final result = await showFilters(
-                        context,
-                        initial: filters,
-                      );
-                      if (!mounted) return;
-                      if (result != null) setState(() => filters = result);
-                    },
-                  ),
+                  if (pointsController.error != null)
+                    Positioned(
+                      top: 0,
+                      right: 0,
+                      child: _StatusPill(
+                        label: pointsController.error ?? 'Error',
+                        isError: true,
+                      ),
+                    ),
                 ],
               ),
             ),
@@ -183,19 +281,22 @@ class _MapPageState extends State<MapPage> {
                               child: const _MyLocationDot(),
                             ),
 
-                          // stations
-                          ...demoStations.map((s) {
-                            final pos = _fakeLatLngForStation(s.id);
+                          // chargers
+                          ...points.map((p) {
                             return Marker(
-                              point: pos,
+                              point: LatLng(p.lat, p.lon),
                               width: 40,
                               height: 40,
                               child: GestureDetector(
-                                onTap: () => _openStationSheet(context, s),
-                                child: const _MapPin(),
+                                onTap: () => PointSelectionStore.select(p),
+                                child: _MapPin(
+                                  status: p.status,
+                                  selected: _selectedPointId == p.pointId,
+                                  myActiveBooking: p.myActiveBooking,
+                                ),
                               ),
                             );
-                          }).toList(),
+                          }),
                         ],
                       ),
                     ],
@@ -224,10 +325,12 @@ class _MapPageState extends State<MapPage> {
                     left: 16,
                     right: 16,
                     bottom: 16,
-                    child: _StationPreviewCard(
-                      station: demoStations[0],
-                      onView: () => _openStationSheet(context, demoStations[0]),
-                    ),
+                    child: points.isNotEmpty
+                        ? _ChargerPreviewCard(
+                            point: points[0],
+                            onView: () => PointSelectionStore.select(points[0]),
+                          )
+                        : const SizedBox.shrink(),
                   ),
                 ],
               ),
@@ -237,28 +340,469 @@ class _MapPageState extends State<MapPage> {
       ),
     );
   }
-}
 
-LatLng _fakeLatLngForStation(String id) {
-  switch (id) {
-    case 'st1':
-      return const LatLng(37.975, 23.734);
-    case 'st2':
-      return const LatLng(38.045, 23.805);
-    default:
-      return const LatLng(37.940, 23.645);
+  Future<void> _openChargerSheet(
+    BuildContext context,
+    ChargingPoint point, {
+    double? distanceKm,
+  }) async {
+    ChargingPoint current = point;
+    void refreshCurrent() {
+      final latest = _findPointById(current.pointId);
+      if (latest != null) current = latest;
+    }
+
+    void Function(void Function())? sheetSetState;
+    ActiveBooking? activeBooking;
+    bool bookingCheckStarted = false;
+    bool bookingCheckLoading = false;
+    String? bookingCheckError;
+    void onPointsUpdate() {
+      if (sheetSetState == null) return;
+      refreshCurrent();
+      sheetSetState!(() {});
+    }
+
+    pointsController.addListener(onPointsUpdate);
+    try {
+      await showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        backgroundColor: Colors.transparent,
+        isDismissible: true,
+        enableDrag: true,
+        builder: (sheetContext) {
+          return GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () => Navigator.of(sheetContext).pop(),
+            child: StatefulBuilder(
+              builder: (context, setSheetState) {
+                sheetSetState = setSheetState;
+                refreshCurrent();
+                final p = current;
+                final stationId = p.stationId;
+                bool isSaved =
+                    stationId != null && isStationSaved(stationId.toString());
+
+                if (!bookingCheckStarted &&
+                    p.status.toLowerCase() == 'reserved' &&
+                    !p.myActiveBooking) {
+                  bookingCheckStarted = true;
+                  bookingCheckLoading = true;
+                  buildBookingApi()
+                      .fetchActiveBooking(
+                        userId: AppConfig.userId,
+                        pointId: p.pointId,
+                      )
+                      .then((b) {
+                        if (!context.mounted) return;
+                        setSheetState(() {
+                          activeBooking = b;
+                          bookingCheckLoading = false;
+                        });
+                      })
+                      .catchError((e) {
+                        if (!context.mounted) return;
+                        setSheetState(() {
+                          bookingCheckError = e.toString();
+                          bookingCheckLoading = false;
+                        });
+                      });
+                }
+
+                if (p.myActiveBooking && activeBooking == null) {
+                  activeBooking = ActiveBooking(
+                    bookingId: p.myBookingId ?? 0,
+                    start: DateTime.now(),
+                    end: _parseTs(p.myBookingEnd ?? '') ?? DateTime.now(),
+                  );
+                }
+
+                final statusLower = p.status.toLowerCase();
+                final canStart = statusLower == 'available' || p.myActiveBooking;
+
+                return GestureDetector(
+                  onTap: () {},
+                  child: DraggableScrollableSheet(
+                    initialChildSize: 0.58,
+                    minChildSize: 0.30,
+                    maxChildSize: 0.92,
+                    builder: (context, scrollController) {
+                      return Container(
+                        decoration: const BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.vertical(
+                            top: Radius.circular(24),
+                          ),
+                        ),
+                        child: Stack(
+                          children: [
+                            ListView(
+                              controller: scrollController,
+                              padding: const EdgeInsets.fromLTRB(
+                                16,
+                                10,
+                                16,
+                                24,
+                              ),
+                              children: [
+                                Center(
+                                  child: Container(
+                                    width: 44,
+                                    height: 5,
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xFFD9D9D9),
+                                      borderRadius: BorderRadius.circular(99),
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(height: 14),
+                                Padding(
+                                  padding: const EdgeInsets.only(right: 40),
+                                  child: Text(
+                                    p.pointId,
+                                    style: const TextStyle(
+                                      fontSize: 16,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(height: 6),
+                                Text(
+                                  [
+                                    if ((p.stationName ?? '').isNotEmpty)
+                                      p.stationName!,
+                                    if ((p.stationAddress ?? '').isNotEmpty)
+                                      p.stationAddress!,
+                                    if (distanceKm != null)
+                                      '${distanceKm.toStringAsFixed(1)} km away',
+                                  ].join('\n'),
+                                  style: const TextStyle(
+                                    color: Colors.black54,
+                                    height: 1.35,
+                                  ),
+                                ),
+                                const SizedBox(height: 16),
+                                Row(
+                                  children: [
+                                    _InfoChip(
+                                      icon: Icons.flash_on,
+                                      label: '${p.cap} kW',
+                                    ),
+                                    const SizedBox(width: 10),
+                                    _InfoChip(
+                                      icon: Icons.attach_money,
+                                      label: p.kwhPrice != null
+                                          ? '${p.kwhPrice!.toStringAsFixed(2)} / kWh'
+                                          : '-- / kWh',
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 18),
+                                const Text(
+                                  'Charger',
+                                  style: TextStyle(fontWeight: FontWeight.w700),
+                                ),
+                                const SizedBox(height: 8),
+                                _ConnectorRow(
+                                  type: p.providerName,
+                                  powerKw: p.cap,
+                                  available: statusLower == 'available' ||
+                                      p.myActiveBooking,
+                                  busyLabel: _busyEstimateLabel(
+                                    statusLower: statusLower,
+                                    myActiveBooking: p.myActiveBooking,
+                                    myBookingEnd: p.myBookingEnd,
+                                    reservationEndTime: p.reservationEndTime,
+                                  ),
+                                ),
+                                const SizedBox(height: 10),
+                                if ((p.nextBookingStart ?? '').isNotEmpty)
+                                  Text(
+                                    'Next booking: ${p.nextBookingStart} - ${p.nextBookingEnd}',
+                                    style: const TextStyle(
+                                      color: Colors.black54,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                if (bookingCheckLoading)
+                                  const Padding(
+                                    padding: EdgeInsets.only(top: 8),
+                                    child: Text(
+                                      'Checking booking...',
+                                      style: TextStyle(
+                                        color: Colors.black54,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ),
+                                if (bookingCheckError != null)
+                                  Padding(
+                                    padding: const EdgeInsets.only(top: 8),
+                                    child: Text(
+                                      bookingCheckError!,
+                                      style: const TextStyle(
+                                        color: Color(0xFFB71C1C),
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ),
+                                if (p.myActiveBooking &&
+                                    (p.myBookingEnd ?? '').isNotEmpty)
+                                  Padding(
+                                    padding: const EdgeInsets.only(top: 8),
+                                    child: Text(
+                                      'Using • ${_timeRemaining(p.myBookingEnd)} left',
+                                      style: const TextStyle(
+                                        color: Color(0xFF1E40AF),
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  )
+                                else if (activeBooking != null)
+                                  Padding(
+                                    padding: const EdgeInsets.only(top: 8),
+                                    child: Text(
+                                      'Your booking until ${activeBooking!.end}',
+                                      style: const TextStyle(
+                                        color: Colors.black54,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ),
+                                const SizedBox(height: 14),
+                                Row(
+                                  children: [
+                                    Expanded(
+                                      child: SizedBox(
+                                        height: 48,
+                                        child: FilledButton(
+                                          onPressed: ((p.stationId ?? '')
+                                                      .isNotEmpty &&
+                                                  canStart)
+                                              ? () {
+                                                  Navigator.of(sheetContext)
+                                                      .pop();
+                                                  context.push(
+                                                    '/session',
+                                                    extra: {
+                                                      'stationId': p.stationId,
+                                                      'pointId': p.pointId,
+                                                      'pricePerKwh':
+                                                          p.kwhPrice ?? 0,
+                                                      if (p.myActiveBooking)
+                                                        'bookingId':
+                                                            p.myBookingId,
+                                                      if (p.myActiveBooking)
+                                                        'bookingEnd':
+                                                            p.myBookingEnd,
+                                                      if (activeBooking !=
+                                                              null &&
+                                                          !p.myActiveBooking)
+                                                        'bookingId':
+                                                            activeBooking!
+                                                                .bookingId,
+                                                      if (activeBooking !=
+                                                              null &&
+                                                          !p.myActiveBooking)
+                                                        'bookingEnd':
+                                                            activeBooking!.end
+                                                                .toIso8601String(),
+                                                      'nextBookingStart':
+                                                          p.nextBookingStart ??
+                                                              '',
+                                                      'nextBookingEnd':
+                                                          p.nextBookingEnd ??
+                                                              '',
+                                                      'reservationEndTime':
+                                                          p.reservationEndTime ??
+                                                              '',
+                                                    },
+                                                  );
+                                                }
+                                              : null,
+                                          style: FilledButton.styleFrom(
+                                            backgroundColor: Colors.black,
+                                            shape: RoundedRectangleBorder(
+                                              borderRadius:
+                                                  BorderRadius.circular(16),
+                                            ),
+                                          ),
+                                          child:
+                                              const Text('Start Charging'),
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 12),
+                                    Expanded(
+                                      child: SizedBox(
+                                        height: 48,
+                                        child: OutlinedButton(
+                                          onPressed: () {
+                                            if ((p.stationId ?? '').isEmpty) {
+                                              return;
+                                            }
+                                            Navigator.of(sheetContext).pop();
+                                            context.push(
+                                              '/booking',
+                                              extra: {
+                                                'stationId': p.stationId,
+                                                'pointId': p.pointId,
+                                              },
+                                            );
+                                          },
+                                          style: OutlinedButton.styleFrom(
+                                            side: const BorderSide(
+                                              color: Colors.black,
+                                              width: 1.5,
+                                            ),
+                                            shape: RoundedRectangleBorder(
+                                              borderRadius:
+                                                  BorderRadius.circular(16),
+                                            ),
+                                          ),
+                                          child: const Text(
+                                            'Book a Charger',
+                                            style: TextStyle(
+                                              color: Colors.black,
+                                              fontWeight: FontWeight.bold,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                            Positioned(
+                              top: 10,
+                              right: 16,
+                              child: IconButton(
+                                icon: Icon(
+                                  isSaved
+                                      ? Icons.bookmark
+                                      : Icons.bookmark_border,
+                                  size: 30,
+                                  color: Colors.black,
+                                ),
+                                onPressed: () {
+                                  if (stationId == null) return;
+                                  toggleSavedStation(stationId.toString());
+                                  setSheetState(
+                                    () => isSaved =
+                                        isStationSaved(stationId.toString()),
+                                  );
+                                },
+                              ),
+                            ),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+                );
+              },
+            ),
+          );
+        },
+      );
+    } finally {
+      pointsController.removeListener(onPointsUpdate);
+    }
+  }
+
+  List<ChargingPoint> _applyFilters(
+    List<ChargingPoint> points,
+    MapFilters filters,
+  ) {
+    final statuses = filters.statusFilterList().toSet();
+    return points.where((p) {
+      if (p.cap < filters.minKw || p.cap > filters.maxKw) return false;
+      if (statuses.isEmpty) return true;
+      return statuses.contains(p.status);
+    }).toList();
+  }
+
+  DateTime? _parseTs(String s) {
+    var v = s;
+    if (v.contains(' ') && !v.contains('T')) {
+      v = v.replaceFirst(' ', 'T');
+    }
+    if (RegExp(r'\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}$').hasMatch(v)) {
+      v = '${v}:00';
+    }
+    try {
+      return DateTime.parse(v);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  String _timeRemaining(String? end) {
+    if (end == null || end.isEmpty) return '--';
+    final dt = _parseTs(end);
+    if (dt == null) return '--';
+    final diff = dt.difference(DateTime.now());
+    if (diff.isNegative) return '0m';
+    final mins = diff.inMinutes;
+    final h = mins ~/ 60;
+    final m = mins % 60;
+    if (h > 0) return '${h}h ${m}m';
+    return '${m}m';
+  }
+
+  String? _busyEstimateLabel({
+    required String statusLower,
+    required bool myActiveBooking,
+    required String? myBookingEnd,
+    required String? reservationEndTime,
+  }) {
+    if (statusLower == 'available' || myActiveBooking) return null;
+    if (statusLower == 'reserved') {
+      return _timeRemaining(myBookingEnd ?? reservationEndTime);
+    }
+    if (statusLower == 'charging') {
+      return '≤ 1h';
+    }
+    return null;
   }
 }
 
 class _MapPin extends StatelessWidget {
-  const _MapPin();
+  final String? status;
+  final bool selected;
+  final bool myActiveBooking;
+  const _MapPin({
+    this.status,
+    this.selected = false,
+    this.myActiveBooking = false,
+  });
+
+  Color _colorForStatus() {
+    if (myActiveBooking) return const Color(0xFF1E40AF);
+    switch ((status ?? '').toLowerCase()) {
+      case 'available':
+        return const Color(0xFF2E7D32);
+      case 'reserved':
+        return const Color(0xFFB71C1C);
+      case 'charging':
+        return const Color(0xFFB71C1C);
+      case 'offline':
+      case 'malfunction':
+        return const Color(0xFFB71C1C);
+      default:
+        return Colors.black;
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
     return Container(
-      decoration: const BoxDecoration(
-        color: Colors.black,
+      decoration: BoxDecoration(
+        color: _colorForStatus(),
         shape: BoxShape.circle,
+        border: selected ? Border.all(color: Colors.white, width: 3) : null,
       ),
       child: const Center(
         child: Icon(Icons.bolt, size: 18, color: Colors.white),
@@ -293,189 +837,15 @@ class _MyLocationDot extends StatelessWidget {
   }
 }
 
-void _openStationSheet(BuildContext context, Station station) {
-  showModalBottomSheet<void>(
-    context: context,
-    isScrollControlled: true,
-    backgroundColor: Colors.transparent,
-    isDismissible: true,
-    enableDrag: true,
-    builder: (sheetContext) {
-      return GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: () => Navigator.of(sheetContext).pop(),
-        child: StatefulBuilder(
-          builder: (context, setSheetState) {
-            bool isSaved = isStationSaved(station.id);
-
-            return GestureDetector(
-              onTap: () {},
-              child: DraggableScrollableSheet(
-                initialChildSize: 0.58,
-                minChildSize: 0.30,
-                maxChildSize: 0.92,
-                builder: (context, scrollController) {
-                  return Container(
-                    decoration: const BoxDecoration(
-                      color: Colors.white,
-                      borderRadius: BorderRadius.vertical(
-                        top: Radius.circular(24),
-                      ),
-                    ),
-                    child: Stack(
-                      children: [
-                        ListView(
-                          controller: scrollController,
-                          padding: const EdgeInsets.fromLTRB(16, 10, 16, 24),
-                          children: [
-                            Center(
-                              child: Container(
-                                width: 44,
-                                height: 5,
-                                decoration: BoxDecoration(
-                                  color: const Color(0xFFD9D9D9),
-                                  borderRadius: BorderRadius.circular(99),
-                                ),
-                              ),
-                            ),
-                            const SizedBox(height: 14),
-                            Padding(
-                              padding: const EdgeInsets.only(right: 40),
-                              child: Text(
-                                station.name,
-                                style: const TextStyle(
-                                  fontSize: 16,
-                                  fontWeight: FontWeight.w700,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(height: 6),
-                            Text(
-                              '${station.address}\n${station.distanceKm.toStringAsFixed(1)} km away',
-                              style: const TextStyle(
-                                color: Colors.black54,
-                                height: 1.35,
-                              ),
-                            ),
-                            const SizedBox(height: 16),
-                            Row(
-                              children: [
-                                _InfoChip(
-                                  icon: Icons.flash_on,
-                                  label: '${station.maxKw} kW',
-                                ),
-                                const SizedBox(width: 10),
-                                _InfoChip(
-                                  icon: Icons.attach_money,
-                                  label:
-                                      '${station.pricePerKwh.toStringAsFixed(2)} / kWh',
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 18),
-                            const Text(
-                              'Connectors',
-                              style: TextStyle(fontWeight: FontWeight.w700),
-                            ),
-                            const SizedBox(height: 8),
-                            ...station.connectors.map(
-                              (c) => Padding(
-                                padding: const EdgeInsets.only(bottom: 10),
-                                child: _ConnectorRow(
-                                  type: c.type,
-                                  powerKw: c.powerKw,
-                                  available: c.available,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(height: 14),
-                            Row(
-                              children: [
-                                Expanded(
-                                  child: SizedBox(
-                                    height: 48,
-                                    child: FilledButton(
-                                      onPressed: () {
-                                        Navigator.of(sheetContext).pop();
-                                        context.push(
-                                          '/session',
-                                          extra: {'stationId': station.id},
-                                        );
-                                      },
-                                      style: FilledButton.styleFrom(
-                                        backgroundColor: Colors.black,
-                                        shape: RoundedRectangleBorder(
-                                          borderRadius: BorderRadius.circular(
-                                            16,
-                                          ),
-                                        ),
-                                      ),
-                                      child: const Text('Start Charging'),
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(width: 12),
-                                Expanded(
-                                  child: SizedBox(
-                                    height: 48,
-                                    child: OutlinedButton(
-                                      onPressed: () {
-                                        Navigator.of(sheetContext).pop();
-                                        context.push('/booking');
-                                      },
-                                      style: OutlinedButton.styleFrom(
-                                        side: const BorderSide(
-                                          color: Colors.black,
-                                          width: 1.5,
-                                        ),
-                                        shape: RoundedRectangleBorder(
-                                          borderRadius: BorderRadius.circular(
-                                            16,
-                                          ),
-                                        ),
-                                      ),
-                                      child: const Text(
-                                        'Book Slot',
-                                        style: TextStyle(
-                                          color: Colors.black,
-                                          fontWeight: FontWeight.bold,
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ],
-                        ),
-                        Positioned(
-                          top: 10,
-                          right: 16,
-                          child: IconButton(
-                            icon: Icon(
-                              isSaved ? Icons.bookmark : Icons.bookmark_border,
-                              size: 30,
-                              color: Colors.black,
-                            ),
-                            onPressed: () {
-                              toggleSavedStation(station.id);
-                              setSheetState(
-                                () => isSaved = isStationSaved(station.id),
-                              );
-                            },
-                          ),
-                        ),
-                      ],
-                    ),
-                  );
-                },
-              ),
-            );
-          },
-        ),
-      );
-    },
+double? _distanceKmForPoint(LatLng? a, ChargingPoint point) {
+  if (a == null) return null;
+  final meters = Geolocator.distanceBetween(
+    a.latitude,
+    a.longitude,
+    point.lat,
+    point.lon,
   );
+  return meters / 1000.0;
 }
 
 class _SearchBar extends StatelessWidget {
@@ -530,10 +900,15 @@ class _CircleIconButton extends StatelessWidget {
   }
 }
 
-class _StationPreviewCard extends StatelessWidget {
-  final Station station;
+class _ChargerPreviewCard extends StatelessWidget {
+  final ChargingPoint point;
+  final double? distanceKm;
   final VoidCallback onView;
-  const _StationPreviewCard({required this.station, required this.onView});
+  const _ChargerPreviewCard({
+    required this.point,
+    required this.onView,
+    this.distanceKm,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -568,17 +943,24 @@ class _StationPreviewCard extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text(
-                  station.name,
+                  point.pointId,
                   style: const TextStyle(
                     fontWeight: FontWeight.w700,
                     fontSize: 14,
                   ),
                 ),
                 const SizedBox(height: 4),
-                Text(
-                  '${station.distanceKm.toStringAsFixed(1)} km',
-                  style: const TextStyle(color: Colors.black54, fontSize: 12),
-                ),
+                if ((point.stationName ?? '').isNotEmpty)
+                  Text(
+                    point.stationName!,
+                    style:
+                        const TextStyle(color: Colors.black54, fontSize: 12),
+                  ),
+                if (distanceKm != null)
+                  Text(
+                    '${distanceKm!.toStringAsFixed(1)} km',
+                    style: const TextStyle(color: Colors.black54, fontSize: 12),
+                  ),
               ],
             ),
           ),
@@ -588,6 +970,38 @@ class _StationPreviewCard extends StatelessWidget {
             child: FilledButton(onPressed: onView, child: const Text('View')),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _StatusPill extends StatelessWidget {
+  final String label;
+  final bool isError;
+  const _StatusPill({required this.label, this.isError = false});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        color: isError ? const Color(0xFFFFE4E4) : Colors.white,
+        borderRadius: BorderRadius.circular(14),
+        boxShadow: const [
+          BoxShadow(
+            blurRadius: 12,
+            offset: Offset(0, 6),
+            color: Color(0x22000000),
+          ),
+        ],
+      ),
+      child: Text(
+        label,
+        style: TextStyle(
+          color: isError ? const Color(0xFFB71C1C) : Colors.black87,
+          fontSize: 12,
+          fontWeight: FontWeight.w600,
+        ),
       ),
     );
   }
@@ -625,11 +1039,13 @@ class _ConnectorRow extends StatelessWidget {
   final String type;
   final int powerKw;
   final bool available;
+  final String? busyLabel;
 
   const _ConnectorRow({
     required this.type,
     required this.powerKw,
     required this.available,
+    this.busyLabel,
   });
 
   @override
@@ -659,7 +1075,9 @@ class _ConnectorRow extends StatelessWidget {
               borderRadius: BorderRadius.circular(999),
             ),
             child: Text(
-              available ? 'Available' : 'Busy',
+              available
+                  ? 'Available'
+                  : (busyLabel == null ? 'Busy' : 'Busy • $busyLabel'),
               style: TextStyle(
                 fontWeight: FontWeight.w700,
                 fontSize: 12,

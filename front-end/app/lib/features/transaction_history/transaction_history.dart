@@ -2,6 +2,11 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../app/config.dart';
+import '../../data/transactions/transactions_repository_factory.dart';
+import '../../data/transactions/transactions_repository.dart';
+import '../../data/transactions/tx.dart';
+
 class TransactionHistoryPage extends StatefulWidget {
   const TransactionHistoryPage({super.key});
 
@@ -10,11 +15,17 @@ class TransactionHistoryPage extends StatefulWidget {
 }
 
 class _TransactionHistoryPageState extends State<TransactionHistoryPage> {
-  TxFilter filter = TxFilter.thisMonth();
+  TxFilter filter = TxFilter.none();
+  late final TransactionsRepository _repo;
+  Future<List<Tx>>? _future;
+  List<Tx> _items = const [];
+  String? _error;
+  bool _loading = false;
 
   List<Tx> get _filtered {
-    final all = [...demoDec2025, ...demoJan2026];
-    return filter.apply(all)..sort((a, b) => b.date.compareTo(a.date));
+    final all = _items;
+    final filtered = filter.apply(all)..sort((a, b) => b.date.compareTo(a.date));
+    return filtered;
   }
 
   Map<String, List<Tx>> get _grouped {
@@ -29,7 +40,10 @@ class _TransactionHistoryPageState extends State<TransactionHistoryPage> {
   Future<void> _openFilters() async {
     final updated = await showTxFilters(context, initial: filter);
     if (!mounted) return;
-    if (updated != null) setState(() => filter = updated);
+    if (updated != null) {
+      setState(() => filter = updated);
+      _load();
+    }
   }
 
   void _openStatistics() {
@@ -40,6 +54,39 @@ class _TransactionHistoryPageState extends State<TransactionHistoryPage> {
   void _openDetails(Tx tx) {
     // outside tabs route
     context.push('/transaction-details', extra: tx);
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _repo = buildTransactionsRepository();
+    _load();
+  }
+
+  void _load() {
+    setState(() {
+      _loading = true;
+      _error = null;
+      _future = _repo.fetchTransactions(
+        userId: AppConfig.userId,
+        from: filter.from,
+        to: filter.to,
+      );
+    });
+
+    _future!.then((list) {
+      if (!mounted) return;
+      setState(() {
+        _items = list;
+        _loading = false;
+      });
+    }).catchError((e) {
+      if (!mounted) return;
+      setState(() {
+        _error = e.toString();
+        _loading = false;
+      });
+    });
   }
 
   @override
@@ -72,11 +119,16 @@ class _TransactionHistoryPageState extends State<TransactionHistoryPage> {
               onStatistics: _openStatistics,
             ),
             const SizedBox(height: 12),
+            if (_loading) const _InlineStatus(text: 'Loading...'),
+            if (_error != null) _InlineStatus(text: _error!, isError: true),
             if (_filtered.isEmpty)
               _EmptyState(
                 title: 'No transactions',
                 subtitle: 'Try changing your filters.',
-                onReset: () => setState(() => filter = TxFilter.thisMonth()),
+                onReset: () {
+                  setState(() => filter = TxFilter.none());
+                  _load();
+                },
               )
             else
               ...grouped.entries.expand(
@@ -221,6 +273,32 @@ class _EmptyState extends StatelessWidget {
   }
 }
 
+class _InlineStatus extends StatelessWidget {
+  final String text;
+  final bool isError;
+
+  const _InlineStatus({required this.text, this.isError = false});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: isError ? const Color(0xFFFFE4E4) : const Color(0xFFEDEDED),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Text(
+        text,
+        style: TextStyle(
+          color: isError ? const Color(0xFFB71C1C) : Colors.black87,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+    );
+  }
+}
+
 class _SectionTitle extends StatelessWidget {
   final String text;
   const _SectionTitle(this.text);
@@ -339,7 +417,7 @@ class _TransactionTile extends StatelessWidget {
 
 /* ------------------ Filters model + sheet ------------------ */
 
-enum TxFilterPreset { thisWeek, thisMonth, thisYear, custom }
+enum TxFilterPreset { none, thisWeek, thisMonth, thisYear, custom }
 
 class TxFilter {
   final TxFilterPreset preset;
@@ -385,8 +463,13 @@ class TxFilter {
         to: _endOfDay(to),
       );
 
+  factory TxFilter.none() =>
+      const TxFilter(preset: TxFilterPreset.none, from: null, to: null);
+
   String get label {
     switch (preset) {
+      case TxFilterPreset.none:
+        return 'All time';
       case TxFilterPreset.thisWeek:
         return 'This week';
       case TxFilterPreset.thisMonth:
@@ -400,7 +483,7 @@ class TxFilter {
   }
 
   List<Tx> apply(List<Tx> all) {
-    if (from == null || to == null) return all;
+    if (preset == TxFilterPreset.none || from == null || to == null) return all;
     return all
         .where((t) => !t.date.isBefore(from!) && !t.date.isAfter(to!))
         .toList();
@@ -444,6 +527,10 @@ class _TxFilterSheetState extends State<_TxFilterSheet> {
     setState(() {
       preset = p;
       switch (p) {
+        case TxFilterPreset.none:
+          from = null;
+          to = null;
+          break;
         case TxFilterPreset.thisWeek:
           final f = TxFilter.thisWeek();
           from = f.from;
@@ -498,7 +585,7 @@ class _TxFilterSheetState extends State<_TxFilterSheet> {
   }
 
   void _reset() {
-    final f = TxFilter.thisMonth();
+    final f = TxFilter.none();
     setState(() {
       preset = f.preset;
       from = f.from;
@@ -508,11 +595,16 @@ class _TxFilterSheetState extends State<_TxFilterSheet> {
 
   void _apply() {
     TxFilter result;
-    if (preset == TxFilterPreset.custom) {
+    if (preset == TxFilterPreset.none) {
+      result = TxFilter.none();
+    } else if (preset == TxFilterPreset.custom) {
       if (from == null || to == null) return;
       result = TxFilter.custom(from: from!, to: to!);
     } else {
       switch (preset) {
+        case TxFilterPreset.none:
+          result = TxFilter.none();
+          break;
         case TxFilterPreset.thisWeek:
           result = TxFilter.thisWeek();
           break;
@@ -582,6 +674,12 @@ class _TxFilterSheetState extends State<_TxFilterSheet> {
                       title: 'Period',
                       child: Column(
                         children: [
+                          _RadioRow(
+                            label: 'All time',
+                            value: preset == TxFilterPreset.none,
+                            onTap: () => _applyPreset(TxFilterPreset.none),
+                          ),
+                          const SizedBox(height: 8),
                           _RadioRow(
                             label: 'This week',
                             value: preset == TxFilterPreset.thisWeek,
@@ -767,137 +865,6 @@ class _DateRow extends StatelessWidget {
     );
   }
 }
-
-/* ------------------ Data model + demo ------------------ */
-
-enum TxKind { charge, refund }
-
-enum TxStatus { success, pending, failed }
-
-class Tx {
-  final TxKind kind;
-  final TxStatus status;
-  final DateTime date;
-  final String title;
-  final String subtitle;
-  final String amountEur;
-
-  // ✅ Για TransactionDetails (μην είναι nullable για να μην κάνει errors)
-  final String? stationName; // details κάνει ?? fallback
-  final double totalKwh; // details κάνει toStringAsFixed
-  final double costEur; // details κάνει toStringAsFixed
-  final int durationMinutes; // details το χρησιμοποιεί
-  final List<double> energySeries;
-
-  const Tx({
-    required this.kind,
-    required this.status,
-    required this.date,
-    required this.title,
-    required this.subtitle,
-    required this.amountEur,
-    this.stationName,
-    this.totalKwh = 0.0,
-    this.costEur = 0.0,
-    this.durationMinutes = 0,
-    this.energySeries = const [],
-  });
-
-  String get statusLabel {
-    switch (status) {
-      case TxStatus.success:
-        return 'Success';
-      case TxStatus.pending:
-        return 'Pending';
-      case TxStatus.failed:
-        return 'Failed';
-    }
-  }
-}
-
-final demoJan2026 = <Tx>[
-  Tx(
-    kind: TxKind.charge,
-    status: TxStatus.success,
-    date: DateTime(2026, 1, 6, 20, 0),
-    title: 'Charge — CHG-1008',
-    subtitle: '8.5 kWh • Visa **** 1284',
-    amountEur: '€3.40',
-    stationName: 'Wattup Station — Syntagma',
-    totalKwh: 8.5,
-    costEur: 3.40,
-    durationMinutes: 24,
-    energySeries: [0.10, 0.18, 0.26, 0.40, 0.52, 0.63, 0.72, 0.80, 0.86],
-  ),
-  Tx(
-    kind: TxKind.refund,
-    status: TxStatus.success,
-    date: DateTime(2026, 1, 3, 10, 15),
-    title: 'Refund — CHG-1006',
-    subtitle: 'Cancelled session • Visa **** 1284',
-    amountEur: '+€2.10',
-    stationName: 'Wattup Station — Marousi',
-    totalKwh: 0.0,
-    costEur: 2.10,
-    durationMinutes: 0,
-    energySeries: const [],
-  ),
-  Tx(
-    kind: TxKind.charge,
-    status: TxStatus.pending,
-    date: DateTime(2026, 1, 2, 18, 40),
-    title: 'Charge — CHG-1001',
-    subtitle: '12.2 kWh • Mastercard **** 7741',
-    amountEur: '€5.49',
-    stationName: 'Wattup Station — Piraeus',
-    totalKwh: 12.2,
-    costEur: 5.49,
-    durationMinutes: 36,
-    energySeries: [0.08, 0.14, 0.20, 0.32, 0.44, 0.55, 0.66, 0.74, 0.82, 0.88],
-  ),
-];
-
-final demoDec2025 = <Tx>[
-  Tx(
-    kind: TxKind.charge,
-    status: TxStatus.success,
-    date: DateTime(2025, 12, 20, 21, 7),
-    title: 'Charge — CHG-1009',
-    subtitle: '20.7 kWh • Visa **** 1284',
-    amountEur: '€7.91',
-    stationName: 'Wattup Station — Syntagma',
-    totalKwh: 20.7,
-    costEur: 7.91,
-    durationMinutes: 58,
-    energySeries: [
-      0.05,
-      0.10,
-      0.16,
-      0.22,
-      0.30,
-      0.38,
-      0.47,
-      0.57,
-      0.66,
-      0.75,
-      0.83,
-      0.90,
-    ],
-  ),
-  Tx(
-    kind: TxKind.charge,
-    status: TxStatus.failed,
-    date: DateTime(2025, 12, 18, 5, 7),
-    title: 'Charge — CHG-1003',
-    subtitle: '14.8 kWh • Apple Pay',
-    amountEur: '€3.99',
-    stationName: 'Wattup Station — Marousi',
-    totalKwh: 14.8,
-    costEur: 3.99,
-    durationMinutes: 41,
-    energySeries: [0.08, 0.16, 0.26, 0.38, 0.52, 0.61, 0.68],
-  ),
-];
 
 /* ------------------ helpers ------------------ */
 

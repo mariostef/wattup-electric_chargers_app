@@ -11,13 +11,13 @@ class MapController extends ChangeNotifier {
   String? error;
   List<ChargingPoint> points = [];
 
-  Future<void> load() async {
+  Future<void> load({String? status, int? userId}) async {
     loading = true;
     error = null;
     notifyListeners();
 
     try {
-      points = await repo.fetchPoints();
+      points = await repo.fetchPoints(status: status, userId: userId);
     } catch (e) {
       error = e.toString();
     } finally {

@@ -3,8 +3,6 @@ import 'package:flutter/material.dart';
 /// ------------------ Model ------------------
 
 class MapFilters {
-  final bool useMyLocation;
-
   // Charger types (demo όπως στο figma: Type 1..Type 5)
   final bool type1;
   final bool type2;
@@ -21,7 +19,6 @@ class MapFilters {
   final bool inUseStations;
 
   const MapFilters({
-    required this.useMyLocation,
     required this.type1,
     required this.type2,
     required this.type3,
@@ -34,20 +31,33 @@ class MapFilters {
   });
 
   factory MapFilters.defaults() => const MapFilters(
-    useMyLocation: true,
-    type1: true,
-    type2: true,
+    type1: false,
+    type2: false,
     type3: false,
     type4: false,
     type5: false,
     minKw: 0,
     maxKw: 350,
-    availableStations: true,
+    availableStations: false,
     inUseStations: false,
   );
 
+  List<String> statusFilterList() {
+    if (!availableStations && !inUseStations) return [];
+    if (availableStations && inUseStations) {
+      return const ["available", "charging", "reserved"];
+    }
+    if (availableStations) return const ["available"];
+    return const ["charging", "reserved"];
+  }
+
+  String? statusParam() {
+    final list = statusFilterList();
+    if (list.isEmpty) return null;
+    return list.join(",");
+  }
+
   MapFilters copyWith({
-    bool? useMyLocation,
     bool? type1,
     bool? type2,
     bool? type3,
@@ -59,7 +69,6 @@ class MapFilters {
     bool? inUseStations,
   }) {
     return MapFilters(
-      useMyLocation: useMyLocation ?? this.useMyLocation,
       type1: type1 ?? this.type1,
       type2: type2 ?? this.type2,
       type3: type3 ?? this.type3,
@@ -99,8 +108,6 @@ class _FiltersSheet extends StatefulWidget {
 }
 
 class _FiltersSheetState extends State<_FiltersSheet> {
-  late bool useMyLocation;
-
   late bool type1;
   late bool type2;
   late bool type3;
@@ -115,8 +122,6 @@ class _FiltersSheetState extends State<_FiltersSheet> {
   @override
   void initState() {
     super.initState();
-    useMyLocation = widget.initial.useMyLocation;
-
     type1 = widget.initial.type1;
     type2 = widget.initial.type2;
     type3 = widget.initial.type3;
@@ -132,7 +137,6 @@ class _FiltersSheetState extends State<_FiltersSheet> {
   void _reset() {
     final d = MapFilters.defaults();
     setState(() {
-      useMyLocation = d.useMyLocation;
       type1 = d.type1;
       type2 = d.type2;
       type3 = d.type3;
@@ -146,7 +150,6 @@ class _FiltersSheetState extends State<_FiltersSheet> {
 
   void _apply() {
     final result = MapFilters(
-      useMyLocation: useMyLocation,
       type1: type1,
       type2: type2,
       type3: type3,
@@ -209,27 +212,6 @@ class _FiltersSheetState extends State<_FiltersSheet> {
                 padding: const EdgeInsets.fromLTRB(16, 6, 16, 16),
                 child: Column(
                   children: [
-                    _SectionCard(
-                      title: 'Location',
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          const Expanded(
-                            child: Text(
-                              'Use My Current Location',
-                              style: TextStyle(fontWeight: FontWeight.w600),
-                            ),
-                          ),
-                          Switch(
-                            value: useMyLocation,
-                            onChanged: (v) => setState(() => useMyLocation = v),
-                          ),
-                        ],
-                      ),
-                    ),
-
-                    const SizedBox(height: 14),
-
                     _SectionCard(
                       title: 'Charger Type',
                       child: Column(
@@ -302,7 +284,7 @@ class _FiltersSheetState extends State<_FiltersSheet> {
                         children: [
                           _AccessRow(
                             icon: Icons.bolt,
-                            label: 'Available Stations',
+                            label: 'Available Chargers',
                             value: availableStations,
                             onChanged: (v) =>
                                 setState(() => availableStations = v),
@@ -310,7 +292,7 @@ class _FiltersSheetState extends State<_FiltersSheet> {
                           const SizedBox(height: 10),
                           _AccessRow(
                             icon: Icons.bolt_outlined,
-                            label: 'In Use Stations',
+                            label: 'In Use Chargers',
                             value: inUseStations,
                             onChanged: (v) => setState(() => inUseStations = v),
                           ),

@@ -1,5 +1,11 @@
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
+
+import '../../app/config.dart';
+import '../../data/bookings/booking_api_factory.dart';
+import '../../data/bookings/booking_models.dart';
+import '../../data/points/points_refresh_store.dart';
 
 class BookingScreen extends StatefulWidget {
   const BookingScreen({super.key});
@@ -9,33 +15,82 @@ class BookingScreen extends StatefulWidget {
 }
 
 class _BookingScreenState extends State<BookingScreen> {
-  // Demo Data
-  int selectedDayIndex = 0;
-  int selectedConnectorIndex = 0;
-  int? selectedTimeIndex; // Αν είναι null, δεν έχει επιλεγεί ώρα
+  String? stationId;
+  String? pointId;
 
-  final List<String> days = ['Today', 'Tomorrow', 'Wed 12', 'Thu 13'];
-  final List<String> connectors = ['Type 2 (22kW)', 'CCS 2 (50kW)'];
-  final List<String> timeSlots = [
-    '08:00',
-    '09:00',
-    '10:00',
-    '11:00',
-    '12:00',
-    '13:00',
-    '14:00',
-    '15:00',
-    '16:00',
-    '17:00',
-    '18:00',
-    '19:00',
-  ];
+  DateTime? startTime;
+  DateTime? endTime;
+  List<BookingSlot> booked = const [];
 
-  void _confirm() {
-    if (selectedTimeIndex == null) return;
+  bool loading = false;
+  String? error;
+  bool _loadedExtra = false;
 
-    // ✅ push (όχι go) ώστε να δουλεύει σωστά το back stack
-    context.push('/booking_success');
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_loadedExtra) return;
+    final extra = GoRouterState.of(context).extra;
+    if (extra is Map<String, dynamic>) {
+      stationId = extra['stationId']?.toString();
+      pointId = extra['pointId']?.toString();
+    }
+    _loadedExtra = true;
+    _loadBookedSlots();
+  }
+
+  Future<void> _loadBookedSlots() async {
+    final pid = pointId;
+    if (pid == null) return;
+    try {
+      final api = buildBookingApi();
+      final slots = await api.fetchBookedSlots(pid);
+      if (!mounted) return;
+      setState(() {
+        booked = slots;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => error = e.toString());
+    }
+  }
+
+  Future<void> _confirm() async {
+    if (stationId == null || pointId == null) return;
+    if (startTime == null || endTime == null) return;
+    if (!_isWithinMaxHour()) return;
+    if (_overlapsBooked()) {
+      setState(() => error = 'Selected slot overlaps a booked slot');
+      return;
+    }
+
+    setState(() {
+      loading = true;
+      error = null;
+    });
+
+    try {
+      final api = buildBookingApi();
+      await api.createBooking(
+        userId: AppConfig.userId,
+        stationId: stationId!,
+        pointId: pointId!,
+        start: startTime!,
+        end: endTime!,
+      );
+      PointsRefreshStore.refresh();
+      if (!mounted) return;
+      context.push('/booking_success');
+    } on DioException catch (e) {
+      if (!mounted) return;
+      setState(() => error = _prettyBookingError(e));
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => error = e.toString());
+    } finally {
+      if (!mounted) return;
+      setState(() => loading = false);
+    }
   }
 
   @override
@@ -46,7 +101,7 @@ class _BookingScreenState extends State<BookingScreen> {
       backgroundColor: Colors.white,
       appBar: AppBar(
         title: const Text(
-          "Book a Slot",
+          'Book a Charger',
           style: TextStyle(fontWeight: FontWeight.bold),
         ),
         centerTitle: true,
@@ -54,7 +109,6 @@ class _BookingScreenState extends State<BookingScreen> {
         elevation: 0,
         leading: IconButton(
           icon: const Icon(Icons.arrow_back, color: Colors.black),
-          // ✅ επιστρέφει εκεί που ήρθες (map sheet / προηγούμενη σελίδα)
           onPressed: () => context.go('/map'),
         ),
       ),
@@ -67,163 +121,109 @@ class _BookingScreenState extends State<BookingScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    // 1. SELECT DAY
                     const Text(
-                      "Select Date",
+                      'Select Time',
                       style: TextStyle(
                         fontSize: 16,
                         fontWeight: FontWeight.bold,
                       ),
                     ),
                     const SizedBox(height: 12),
-                    SizedBox(
-                      height: 50,
-                      child: ListView.separated(
-                        scrollDirection: Axis.horizontal,
-                        itemCount: days.length,
-                        separatorBuilder: (_, __) => const SizedBox(width: 10),
-                        itemBuilder: (context, index) {
-                          final isSelected = selectedDayIndex == index;
-                          return GestureDetector(
-                            onTap: () =>
-                                setState(() => selectedDayIndex = index),
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 20,
-                                vertical: 12,
-                              ),
-                              decoration: BoxDecoration(
-                                color: isSelected
-                                    ? Colors.black
-                                    : const Color(0xFFF0F0F0),
-                                borderRadius: BorderRadius.circular(16),
-                              ),
-                              child: Center(
-                                child: Text(
-                                  days[index],
-                                  style: TextStyle(
-                                    color: isSelected
-                                        ? Colors.white
-                                        : Colors.black,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                              ),
-                            ),
-                          );
-                        },
-                      ),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: _TimeBox(
+                            label: 'Start',
+                            value: startTime == null
+                                ? 'Select'
+                                : _fmt(startTime!),
+                            onTap: () => _pickStart(context),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: _TimeBox(
+                            label: 'End',
+                            value: endTime == null ? 'Select' : _fmt(endTime!),
+                            onTap: () => _pickEnd(context),
+                          ),
+                        ),
+                      ],
                     ),
-
-                    const SizedBox(height: 24),
-
-                    // 2. SELECT CONNECTOR
-                    const Text(
-                      "Select Connector",
+                    const SizedBox(height: 8),
+                    Text(
+                      _isWithinMaxHour()
+                          ? 'Max duration: 60 minutes'
+                          : 'End time must be within 60 minutes from start',
                       style: TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.bold,
+                        color: _isWithinMaxHour()
+                            ? Colors.black54
+                            : const Color(0xFFB71C1C),
+                        fontWeight: FontWeight.w600,
                       ),
                     ),
-                    const SizedBox(height: 12),
-                    Wrap(
-                      spacing: 10,
-                      runSpacing: 10,
-                      children: List.generate(connectors.length, (index) {
-                        final isSelected = selectedConnectorIndex == index;
-                        return ChoiceChip(
-                          label: Text(connectors[index]),
-                          selected: isSelected,
-                          onSelected: (_) =>
-                              setState(() => selectedConnectorIndex = index),
-                          selectedColor: Colors.black,
-                          labelStyle: TextStyle(
-                            color: isSelected ? Colors.white : Colors.black,
+                    const SizedBox(height: 16),
+                    if (error != null)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 12),
+                        child: Text(
+                          error!,
+                          style: const TextStyle(
+                            color: Color(0xFFB71C1C),
                             fontWeight: FontWeight.w600,
                           ),
-                          backgroundColor: const Color(0xFFF0F0F0),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                          showCheckmark: false,
-                        );
-                      }),
-                    ),
-
-                    const SizedBox(height: 24),
-
-                    // 3. SELECT TIME SLOT (GRID)
+                        ),
+                      ),
+                    const SizedBox(height: 8),
                     const Text(
-                      "Available Slots",
+                      'Booked Slots',
                       style: TextStyle(
                         fontSize: 16,
                         fontWeight: FontWeight.bold,
                       ),
                     ),
                     const SizedBox(height: 12),
-                    GridView.builder(
-                      shrinkWrap: true,
-                      physics: const NeverScrollableScrollPhysics(),
-                      gridDelegate:
-                          const SliverGridDelegateWithFixedCrossAxisCount(
-                            crossAxisCount: 3,
-                            childAspectRatio: 2.5,
-                            crossAxisSpacing: 10,
-                            mainAxisSpacing: 10,
-                          ),
-                      itemCount: timeSlots.length,
-                      itemBuilder: (context, index) {
-                        final isSelected = selectedTimeIndex == index;
-                        return GestureDetector(
-                          onTap: () =>
-                              setState(() => selectedTimeIndex = index),
-                          child: Container(
-                            decoration: BoxDecoration(
-                              color: isSelected
-                                  ? Colors.black
-                                  : const Color(0xFFEDEDED),
-                              borderRadius: BorderRadius.circular(12),
-                              border: isSelected
-                                  ? Border.all(color: Colors.black, width: 2)
-                                  : null,
-                            ),
-                            child: Center(
-                              child: Text(
-                                timeSlots[index],
-                                style: TextStyle(
-                                  fontWeight: FontWeight.w600,
-                                  color: isSelected
-                                      ? Colors.white
-                                      : Colors.black87,
+                    if (booked.isEmpty)
+                      const Text('No booked slots')
+                    else
+                      Column(
+                        children: booked
+                            .map(
+                              (b) => Padding(
+                                padding: const EdgeInsets.only(bottom: 10),
+                                child: _BookedSlotRow(
+                                  start: b.start,
+                                  end: b.end,
                                 ),
                               ),
-                            ),
-                          ),
-                        );
-                      },
-                    ),
+                            )
+                            .toList(),
+                      ),
                   ],
                 ),
               ),
             ),
-
-            // CONFIRM BUTTON
             Padding(
               padding: EdgeInsets.fromLTRB(24, 0, 24, 24 + bottomInset),
               child: SizedBox(
                 width: double.infinity,
                 height: 50,
                 child: FilledButton(
-                  onPressed: selectedTimeIndex != null ? _confirm : null,
+                  onPressed: (!loading &&
+                          startTime != null &&
+                          endTime != null &&
+                          _isWithinMaxHour())
+                      ? _confirm
+                      : null,
                   style: FilledButton.styleFrom(
                     backgroundColor: Colors.black,
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(16),
                     ),
                   ),
-                  child: const Text(
-                    "Confirm Booking",
-                    style: TextStyle(fontWeight: FontWeight.bold),
+                  child: Text(
+                    loading ? 'Booking...' : 'Confirm Booking',
+                    style: const TextStyle(fontWeight: FontWeight.bold),
                   ),
                 ),
               ),
@@ -232,5 +232,175 @@ class _BookingScreenState extends State<BookingScreen> {
         ),
       ),
     );
+  }
+
+  Future<void> _pickStart(BuildContext context) async {
+    final date = await showDatePicker(
+      context: context,
+      initialDate: DateTime.now(),
+      firstDate: DateTime.now(),
+      lastDate: DateTime.now().add(const Duration(days: 30)),
+    );
+    if (date == null) return;
+    final time = await showTimePicker(
+      context: context,
+      initialTime: TimeOfDay.now(),
+    );
+    if (time == null) return;
+    final dt = DateTime(
+      date.year,
+      date.month,
+      date.day,
+      time.hour,
+      time.minute,
+    );
+    setState(() {
+      startTime = dt;
+      endTime = null;
+    });
+  }
+
+  Future<void> _pickEnd(BuildContext context) async {
+    if (startTime == null) return;
+    final time = await showTimePicker(
+      context: context,
+      initialTime: TimeOfDay.fromDateTime(
+        startTime!.add(const Duration(hours: 1)),
+      ),
+    );
+    if (time == null) return;
+    final dt = DateTime(
+      startTime!.year,
+      startTime!.month,
+      startTime!.day,
+      time.hour,
+      time.minute,
+    );
+    setState(() => endTime = dt);
+  }
+
+  bool _isWithinMaxHour() {
+    if (startTime == null || endTime == null) return false;
+    if (endTime!.isBefore(startTime!)) return false;
+    return endTime!.difference(startTime!).inMinutes <= 60;
+  }
+
+  bool _overlapsBooked() {
+    if (startTime == null || endTime == null) return false;
+    for (final b in booked) {
+      final overlap = !(endTime!.isAtSameMomentAs(b.start) ||
+          endTime!.isBefore(b.start) ||
+          startTime!.isAtSameMomentAs(b.end) ||
+          startTime!.isAfter(b.end));
+      if (overlap) return true;
+    }
+    return false;
+  }
+
+  String _fmt(DateTime dt) {
+    final y = dt.year.toString().padLeft(4, '0');
+    final m = dt.month.toString().padLeft(2, '0');
+    final d = dt.day.toString().padLeft(2, '0');
+    final h = dt.hour.toString().padLeft(2, '0');
+    final min = dt.minute.toString().padLeft(2, '0');
+    return '$y-$m-$d $h:$min';
+  }
+
+  String _prettyBookingError(DioException e) {
+    final status = e.response?.statusCode;
+    final data = e.response?.data;
+    final backendError =
+        data is Map<String, dynamic> ? (data['error']?.toString() ?? '') : '';
+    final debug =
+        data is Map<String, dynamic> ? (data['debuginfo']?.toString() ?? '') : '';
+
+    if (status == 409) {
+      return 'Δεν γίνεται κράτηση: ο φορτιστής είναι ήδη booked σε αυτό το χρονικό διάστημα.';
+    }
+    if (status == 400) {
+      if (backendError.contains('busy')) {
+        return 'Δεν γίνεται κράτηση: ο φορτιστής είναι busy αυτή την ώρα.';
+      }
+      if (backendError.contains('future')) {
+        return 'Η κράτηση πρέπει να είναι σε μελλοντική ώρα.';
+      }
+      if (backendError.contains('max')) {
+        return 'Η κράτηση μπορεί να είναι έως 1 ώρα.';
+      }
+      return 'Δεν γίνεται κράτηση. Έλεγξε το χρονικό διάστημα.';
+    }
+    if (backendError.isNotEmpty || debug.isNotEmpty) {
+      return [backendError, debug].where((s) => s.isNotEmpty).join(' • ');
+    }
+    return 'Σφάλμα κράτησης. Δοκίμασε ξανά.';
+  }
+}
+
+class _TimeBox extends StatelessWidget {
+  final String label;
+  final String value;
+  final VoidCallback onTap;
+
+  const _TimeBox({
+    required this.label,
+    required this.value,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(12),
+      child: Container(
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: const Color(0xFFEDEDED),
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(label, style: const TextStyle(fontWeight: FontWeight.w700)),
+            const SizedBox(height: 6),
+            Text(value),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _BookedSlotRow extends StatelessWidget {
+  final DateTime start;
+  final DateTime end;
+
+  const _BookedSlotRow({required this.start, required this.end});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF7F7F7),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Row(
+        children: [
+          const Icon(Icons.lock_clock),
+          const SizedBox(width: 10),
+          Expanded(child: Text('${_fmt(start)} → ${_fmt(end)}')),
+        ],
+      ),
+    );
+  }
+
+  String _fmt(DateTime dt) {
+    final y = dt.year.toString().padLeft(4, '0');
+    final m = dt.month.toString().padLeft(2, '0');
+    final d = dt.day.toString().padLeft(2, '0');
+    final h = dt.hour.toString().padLeft(2, '0');
+    final min = dt.minute.toString().padLeft(2, '0');
+    return '$y-$m-$d $h:$min';
   }
 }

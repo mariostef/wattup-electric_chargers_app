@@ -4,6 +4,8 @@ USE ev_charging_db;
 SET FOREIGN_KEY_CHECKS = 0;
 
 DROP TABLE IF EXISTS History;
+DROP TABLE IF EXISTS Rating;
+DROP TABLE IF EXISTS Booking;
 DROP TABLE IF EXISTS ChargingEvent;
 DROP TABLE IF EXISTS PointStatusTransition;
 DROP TABLE IF EXISTS ChargingSession;
@@ -145,4 +147,39 @@ CREATE TABLE History (
         FOREIGN KEY (session_id) REFERENCES ChargingSession(session_id),
     CONSTRAINT fk_history_transaction
         FOREIGN KEY (transaction_id) REFERENCES Transaction(transaction_id)
+);
+
+CREATE TABLE Rating (
+    rating_id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    user_id INT NOT NULL,
+    station_id INT NOT NULL,
+    charger_id VARCHAR(50) NULL,
+    rating INT NOT NULL,
+    comment VARCHAR(500) NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT fk_rating_user
+        FOREIGN KEY (user_id) REFERENCES User(user_id),
+    CONSTRAINT fk_rating_station
+        FOREIGN KEY (station_id) REFERENCES Station(station_id),
+    CONSTRAINT fk_rating_charger
+        FOREIGN KEY (charger_id) REFERENCES Charger(charger_id)
+);
+
+CREATE TABLE Booking (
+    booking_id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    user_id INT NOT NULL,
+    station_id INT NOT NULL,
+    charger_id VARCHAR(50) NOT NULL,
+    start_time DATETIME NOT NULL,
+    end_time DATETIME NOT NULL,
+    status ENUM('booked', 'cancelled', 'completed', 'no_show') NOT NULL DEFAULT 'booked',
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    INDEX idx_booking_charger_time (charger_id, start_time, end_time),
+    INDEX idx_booking_user_time (user_id, start_time),
+    CONSTRAINT fk_booking_user
+        FOREIGN KEY (user_id) REFERENCES User(user_id),
+    CONSTRAINT fk_booking_station
+        FOREIGN KEY (station_id) REFERENCES Station(station_id),
+    CONSTRAINT fk_booking_charger
+        FOREIGN KEY (charger_id) REFERENCES Charger(charger_id)
 );

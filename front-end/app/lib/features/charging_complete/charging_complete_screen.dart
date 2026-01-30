@@ -13,6 +13,17 @@ class ChargingCompleteScreen extends StatelessWidget {
     final double fee = extra?['fee'] ?? 0.0;
     final double kwh = extra?['kwh'] ?? 0.0;
     final String? stationId = extra?['stationId'];
+    final String? pointId = extra?['pointId'];
+    final double pricePerKwh =
+        double.tryParse((extra?['pricePerKwh'] ?? 0).toString()) ?? 0.0;
+    final String? starttime = extra?['starttime'];
+    final String? endtime = extra?['endtime'];
+    final int startsoc = extra?['startsoc'] ?? 0;
+    final int endsoc = extra?['endsoc'] ?? battery;
+    final String? stopReason = extra?['stopReason'];
+    final int? bookingId = extra?['bookingId'];
+    final String? bookingEnd = extra?['bookingEnd']?.toString();
+    final String? reservationEnd = extra?['reservationEnd']?.toString();
 
     final String title = battery >= 100
         ? "Charging 100% Complete!"
@@ -75,7 +86,18 @@ class ChargingCompleteScreen extends StatelessWidget {
                             'battery': battery,
                             'fee': fee,
                             'kwh': kwh,
+                            'pricePerKwh': pricePerKwh,
+                            'starttime': starttime,
+                            'endtime': endtime,
+                            'startsoc': startsoc,
+                            'endsoc': endsoc,
                             if (stationId != null) 'stationId': stationId,
+                            if (pointId != null) 'pointId': pointId,
+                            if (stopReason != null) 'stopReason': stopReason,
+                            if (bookingId != null) 'bookingId': bookingId,
+                            if (bookingEnd != null) 'bookingEnd': bookingEnd,
+                            if (reservationEnd != null)
+                              'reservationEnd': reservationEnd,
                           },
                         );
                       },

@@ -2,6 +2,10 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../app/config.dart';
+import '../../data/transactions/transactions_repository.dart';
+import '../../data/transactions/transactions_repository_factory.dart';
+import '../../data/transactions/tx.dart';
 import '../../shared/widgets/app_bottom_nav.dart';
 import '../transaction_history/transaction_history.dart';
 
@@ -16,24 +20,59 @@ class StatisticsPage extends StatefulWidget {
 
 class _StatisticsPageState extends State<StatisticsPage> {
   late TxFilter filter;
+  late final TransactionsRepository _repo;
+  List<Tx> _items = const [];
+  bool _loading = false;
+  String? _error;
 
   @override
   void initState() {
     super.initState();
     filter = widget.initialFilter;
+    _repo = buildTransactionsRepository();
+    _load();
   }
 
   Future<void> _openFilters() async {
     final updated = await showTxFilters(context, initial: filter);
     if (!mounted) return;
-    if (updated != null) setState(() => filter = updated);
+    if (updated != null) {
+      setState(() => filter = updated);
+      _load();
+    }
   }
 
   List<Tx> get _tx {
-    final all = [...demoDec2025, ...demoJan2026];
-    final filtered = filter.apply(all);
+    final filtered = filter.apply(_items);
     filtered.sort((a, b) => a.date.compareTo(b.date));
     return filtered;
+  }
+
+  void _load() {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    _repo
+        .fetchTransactions(
+          userId: AppConfig.userId,
+          from: filter.from,
+          to: filter.to,
+        )
+        .then((list) {
+          if (!mounted) return;
+          setState(() {
+            _items = list;
+            _loading = false;
+          });
+        })
+        .catchError((e) {
+          if (!mounted) return;
+          setState(() {
+            _error = e.toString();
+            _loading = false;
+          });
+        });
   }
 
   // ------------------ parsing helpers (based on your demo data) ------------------
@@ -216,7 +255,10 @@ class _StatisticsPageState extends State<StatisticsPage> {
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
           children: [
             _FilterChipBar(label: filter.label, onTap: _openFilters),
-            const SizedBox(height: 28),
+            const SizedBox(height: 12),
+            if (_loading) const _InlineStatus(text: 'Loading...'),
+            if (_error != null) _InlineStatus(text: _error!, isError: true),
+            const SizedBox(height: 16),
 
             Row(
               children: [
@@ -296,6 +338,32 @@ class _FilterChipBar extends StatelessWidget {
             ),
             const Icon(Icons.expand_more, size: 18),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+class _InlineStatus extends StatelessWidget {
+  final String text;
+  final bool isError;
+
+  const _InlineStatus({required this.text, this.isError = false});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: isError ? const Color(0xFFFFE4E4) : const Color(0xFFEDEDED),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Text(
+        text,
+        style: TextStyle(
+          color: isError ? const Color(0xFFB71C1C) : Colors.black87,
+          fontWeight: FontWeight.w600,
         ),
       ),
     );

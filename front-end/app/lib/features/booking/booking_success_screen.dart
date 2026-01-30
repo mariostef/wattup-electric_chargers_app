@@ -1,12 +1,15 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../data/points/points_refresh_store.dart';
+
 class BookingSuccessScreen extends StatelessWidget {
   const BookingSuccessScreen({super.key});
 
   void _popBackToMap(BuildContext context) {
     // Stack: Map -> Booking -> BookingSuccess
-    // Θέλουμε: pop δύο φορές για να ΜΗΝ γίνει refresh ο χάρτης.
+    // Θέλουμε: pop δύο φορές και refresh για να εμφανιστεί το νέο booking.
+    PointsRefreshStore.refresh();
     if (Navigator.of(context).canPop()) context.pop(); // success -> booking
     if (Navigator.of(context).canPop()) context.pop(); // booking -> map
     // fallback

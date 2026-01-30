@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import mysql.connector
 from fastapi import Body, FastAPI, File, Request, UploadFile
 from fastapi.exceptions import HTTPException as FastAPIHTTPException
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, PlainTextResponse
 
 PROVIDER_NAME = os.getenv("PROVIDER_NAME", "WattUP")
@@ -33,9 +34,28 @@ REQUIRED_TABLES = {
     "Charger",
     "PointStatusTransition",
     "ChargingEvent",
+    "History",
+    "ChargingSession",
+    "Transaction",
+    "Rating",
+    "Booking",
 }
+OPTIONAL_TABLES = {"Booking"}
 
 app = FastAPI()
+
+_cors_raw = os.getenv("CORS_ALLOW_ORIGINS", "*")
+_cors_origins = [o.strip() for o in _cors_raw.split(",") if o.strip()]
+if not _cors_origins:
+    _cors_origins = ["*"]
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=_cors_origins,
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 
 class ApiError(Exception):
@@ -171,10 +191,18 @@ def _table_exists(conn, name: str) -> bool:
     return int(cur.fetchone()[0]) > 0
 
 
-def _require_schema(conn) -> None:
-    missing = [t for t in sorted(REQUIRED_TABLES) if not _table_exists(conn, t)]
+def _require_schema(conn, allow_optional: bool = True) -> None:
+    required = set(REQUIRED_TABLES)
+    if allow_optional:
+        required -= OPTIONAL_TABLES
+    missing = [t for t in sorted(required) if not _table_exists(conn, t)]
     if missing:
         raise ApiError(400, "Database schema missing", f"Missing tables: {missing}. Load database/schema.sql first.")
+
+
+def _require_booking_table(conn) -> None:
+    if not _table_exists(conn, "Booking"):
+        raise ApiError(400, "Database schema missing", "Missing tables: ['Booking']. Load database/schema.sql first.")
 
 
 def _get_point_row(conn, pointid: str) -> Optional[Dict[str, Any]]:
@@ -199,12 +227,17 @@ def _get_point_row(conn, pointid: str) -> Optional[Dict[str, Any]]:
 
 def _point_to_points_item(row: Dict[str, Any]) -> Dict[str, Any]:
     return {
-        "providerName": PROVIDER_NAME,
+        "providerName": _as_str(row.get("provider_name") or PROVIDER_NAME),
         "pointid": _as_str(row["pointid"]),
         "lon": _as_str(row.get("lon")),
         "lat": _as_str(row.get("lat")),
         "status": _as_str(row.get("status")),
         "cap": int(row["cap"]) if row.get("cap") is not None else None,
+        "stationId": _as_str(row.get("station_id")),
+        "stationName": _as_str(row.get("station_name")),
+        "stationAddress": _as_str(row.get("station_address")),
+        "kwhPrice": float(row.get("kwh_price")) if row.get("kwh_price") is not None else None,
+        "reservationEndTime": _ts(row.get("reservation_end_time")) if row.get("reservation_end_time") is not None else "",
     }
 
 
@@ -226,6 +259,108 @@ def _point_to_point_item(row: Dict[str, Any]) -> Dict[str, Any]:
         "reservationendtime": reservation_end_s,
         "kwhprice": float(row["kwh_price"]) if row.get("kwh_price") is not None else None,
     }
+
+
+def _charger_to_connector_item(row: Dict[str, Any]) -> Dict[str, Any]:
+    status = _as_str(row.get("status"))
+    cap = row.get("cap")
+    return {
+        "id": _as_str(row.get("charger_id")),
+        "type": _as_str(row.get("provider_name")) or "Charger",
+        "powerKw": int(float(cap)) if cap not in (None, "") else 0,
+        "available": status == "available",
+        "status": status,
+    }
+
+
+def _station_item_from_rows(station_row: Dict[str, Any], charger_rows: List[Dict[str, Any]]) -> Dict[str, Any]:
+    connectors = [_charger_to_connector_item(r) for r in charger_rows]
+    available = sum(1 for c in connectors if c.get("available"))
+    total = len(connectors)
+    max_kw = max([c.get("powerKw", 0) for c in connectors], default=0)
+
+    prices = [
+        float(r.get("kwh_price"))
+        for r in charger_rows
+        if r.get("kwh_price") not in (None, "")
+    ]
+    price_per_kwh = float(sum(prices) / len(prices)) if prices else 0.0
+
+    return {
+        "stationId": _as_str(station_row.get("station_id")),
+        "name": _as_str(station_row.get("name")),
+        "address": _as_str(station_row.get("address")),
+        "city": _as_str(station_row.get("city")),
+        "lat": float(station_row.get("latitude") or 0),
+        "lon": float(station_row.get("longitude") or 0),
+        "operatorName": _as_str(station_row.get("operator_name")),
+        "status": bool(station_row.get("status")),
+        "available": int(available),
+        "total": int(total),
+        "maxKw": int(max_kw),
+        "pricePerKwh": float(price_per_kwh),
+        "chargers": connectors,
+    }
+
+
+def _parse_user_id(body: Dict[str, Any]) -> int:
+    uid = body.get("user_id", body.get("userId", 1))
+    try:
+        return int(uid)
+    except Exception:
+        raise ApiError(400, "Bad request", f"Invalid user_id: {uid}")
+
+
+def _get_next_booking(conn, pointid: str) -> Optional[Dict[str, Any]]:
+    if not _table_exists(conn, "Booking"):
+        return None
+    cur = conn.cursor(dictionary=True)
+    cur.execute(
+        """
+        SELECT booking_id, start_time, end_time
+        FROM Booking
+        WHERE charger_id=%s AND status='booked' AND start_time > %s
+        ORDER BY start_time ASC
+        LIMIT 1
+        """,
+        (pointid, _now()),
+    )
+    return cur.fetchone()
+
+
+def _get_active_booking(conn, pointid: str) -> Optional[Dict[str, Any]]:
+    if not _table_exists(conn, "Booking"):
+        return None
+    cur = conn.cursor(dictionary=True)
+    cur.execute(
+        """
+        SELECT booking_id, start_time, end_time
+        FROM Booking
+        WHERE charger_id=%s AND status='booked' AND start_time <= %s AND end_time > %s
+        ORDER BY start_time ASC
+        LIMIT 1
+        """,
+        (pointid, _now(), _now()),
+    )
+    return cur.fetchone()
+
+
+def _get_active_booking_for_user(conn, user_id: int, pointid: str) -> Optional[Dict[str, Any]]:
+    if not _table_exists(conn, "Booking"):
+        return None
+    cur = conn.cursor(dictionary=True)
+    cur.execute(
+        """
+        SELECT booking_id, start_time, end_time
+        FROM Booking
+        WHERE user_id=%s AND charger_id=%s AND status='booked'
+          AND start_time <= %s AND end_time > %s
+        ORDER BY start_time DESC
+        LIMIT 1
+        """,
+        (user_id, pointid, _now(), _now()),
+    )
+    return cur.fetchone()
 
 
 def _log_transition(conn, pointid: str, old_state: str, new_state: str, when: Optional[datetime] = None) -> None:
@@ -381,34 +516,155 @@ async def admin_addpoints(req: Request, file: UploadFile = File(...)):
 
 
 @app.get("/api/points")
-def get_points(req: Request, status: Optional[str] = None, format: str = "json"):
+def get_points(req: Request, status: Optional[str] = None, format: str = "json", user_id: Optional[int] = None):
     conn = _get_conn()
     try:
         _require_schema(conn)
         cur = conn.cursor(dictionary=True)
 
         if status:
-            s = _validate_status(status)
-            cur.execute(
-                """
-                SELECT charger_id AS pointid, lon, lat, status, cap
-                FROM Charger
-                WHERE status = %s
-                ORDER BY charger_id
-                """,
-                (s,),
-            )
+            raw = [x.strip() for x in str(status).split(",") if x.strip()]
+            statuses = [_validate_status(x) for x in raw]
+            if len(statuses) == 1:
+                cur.execute(
+                    """
+                SELECT
+                    c.charger_id AS pointid,
+                    c.provider_name,
+                    c.lon,
+                    c.lat,
+                    c.status,
+                    c.cap,
+                    c.kwh_price,
+                    c.reservation_end_time,
+                    c.station_id,
+                    s.name AS station_name,
+                    s.address AS station_address
+                FROM Charger c
+                LEFT JOIN Station s ON s.station_id = c.station_id
+                WHERE c.status = %s
+                ORDER BY c.charger_id
+                    """,
+                    (statuses[0],),
+                )
+            else:
+                placeholders = ",".join(["%s"] * len(statuses))
+                cur.execute(
+                    f"""
+                    SELECT
+                        c.charger_id AS pointid,
+                        c.provider_name,
+                        c.lon,
+                        c.lat,
+                        c.status,
+                        c.cap,
+                        c.kwh_price,
+                        c.reservation_end_time,
+                        c.station_id,
+                        s.name AS station_name,
+                        s.address AS station_address
+                    FROM Charger c
+                    LEFT JOIN Station s ON s.station_id = c.station_id
+                    WHERE c.status IN ({placeholders})
+                    ORDER BY c.charger_id
+                    """,
+                    tuple(statuses),
+                )
         else:
             cur.execute(
                 """
-                SELECT charger_id AS pointid, lon, lat, status, cap
-                FROM Charger
-                ORDER BY charger_id
+                SELECT
+                    c.charger_id AS pointid,
+                    c.provider_name,
+                    c.lon,
+                    c.lat,
+                    c.status,
+                    c.cap,
+                    c.kwh_price,
+                    c.reservation_end_time,
+                    c.station_id,
+                    s.name AS station_name,
+                    s.address AS station_address
+                FROM Charger c
+                LEFT JOIN Station s ON s.station_id = c.station_id
+                ORDER BY c.charger_id
                 """
             )
 
         rows = cur.fetchall()
-        items = [_point_to_points_item(r) for r in rows]
+
+        # refresh state for expired reservations and active bookings
+        booking_enabled = _table_exists(conn, "Booking")
+        refreshed = []
+        for r in rows:
+            pointid = _as_str(r.get("pointid"))
+            reservation_end = r.get("reservation_end_time")
+            now = _now()
+
+            # auto-release if reservation expired
+            if r.get("status") in {"reserved", "charging"} and reservation_end is not None:
+                if reservation_end <= now:
+                    cur.execute(
+                        "UPDATE Charger SET status='available', reservation_end_time=NULL WHERE charger_id=%s",
+                        (pointid,),
+                    )
+                    r["status"] = "available"
+                    r["reservation_end_time"] = None
+
+            # if charging without reservation window, cap to max minutes
+            if r.get("status") == "charging" and r.get("reservation_end_time") is None:
+                cur.execute(
+                    "UPDATE Charger SET reservation_end_time=%s WHERE charger_id=%s",
+                    (_now() + timedelta(minutes=MAX_RESERVE_MINUTES), pointid),
+                )
+                r["reservation_end_time"] = _now() + timedelta(minutes=MAX_RESERVE_MINUTES)
+
+            # enforce active booking window as reserved
+            if booking_enabled:
+                active_booking = _get_active_booking(conn, pointid)
+                if active_booking:
+                    end_t = active_booking.get("end_time")
+                    if r.get("status") != "reserved" or r.get("reservation_end_time") != end_t:
+                        cur.execute(
+                            "UPDATE Charger SET status='reserved', reservation_end_time=%s WHERE charger_id=%s",
+                            (end_t, pointid),
+                        )
+                        r["status"] = "reserved"
+                        r["reservation_end_time"] = end_t
+            refreshed.append(r)
+
+        conn.commit()
+
+        uid = int(user_id) if user_id is not None else None
+        items = []
+        for r in refreshed:
+            item = _point_to_points_item(r)
+            if booking_enabled:
+                next_b = _get_next_booking(conn, _as_str(r.get("pointid")))
+                if next_b:
+                    item["nextBookingStart"] = _ts(next_b.get("start_time"))
+                    item["nextBookingEnd"] = _ts(next_b.get("end_time"))
+                else:
+                    item["nextBookingStart"] = ""
+                    item["nextBookingEnd"] = ""
+            else:
+                item["nextBookingStart"] = ""
+                item["nextBookingEnd"] = ""
+            if booking_enabled and uid is not None:
+                my_b = _get_active_booking_for_user(conn, uid, _as_str(r.get("pointid")))
+                if my_b:
+                    item["myActiveBooking"] = True
+                    item["myBookingId"] = int(my_b.get("booking_id"))
+                    item["myBookingEnd"] = _ts(my_b.get("end_time"))
+                else:
+                    item["myActiveBooking"] = False
+                    item["myBookingId"] = None
+                    item["myBookingEnd"] = ""
+            else:
+                item["myActiveBooking"] = False
+                item["myBookingId"] = None
+                item["myBookingEnd"] = ""
+            items.append(item)
 
         if format.lower() == "csv":
             fieldnames = ["providerName", "pointid", "lon", "lat", "status", "cap"]
@@ -418,6 +674,628 @@ def get_points(req: Request, status: Optional[str] = None, format: str = "json")
     except ApiError:
         raise
     except Exception as e:
+        raise ApiError(500, "Internal server error", repr(e))
+    finally:
+        conn.close()
+
+
+@app.get("/api/stations")
+def get_stations(req: Request):
+    conn = _get_conn()
+    try:
+        _require_schema(conn)
+        cur = conn.cursor(dictionary=True)
+        cur.execute(
+            """
+            SELECT station_id, name, address, city, latitude, longitude, operator_name, status
+            FROM Station
+            ORDER BY station_id
+            """
+        )
+        stations = cur.fetchall()
+        if not stations:
+            return []
+
+        station_ids = [s["station_id"] for s in stations]
+        chargers_by_station: Dict[Any, List[Dict[str, Any]]] = {sid: [] for sid in station_ids}
+
+        placeholders = ",".join(["%s"] * len(station_ids))
+        cur.execute(
+            f"""
+            SELECT charger_id, provider_name, status, cap, kwh_price, station_id
+            FROM Charger
+            WHERE station_id IN ({placeholders})
+            ORDER BY station_id, charger_id
+            """,
+            station_ids,
+        )
+        for row in cur.fetchall():
+            chargers_by_station[row["station_id"]].append(row)
+
+        return [_station_item_from_rows(s, chargers_by_station.get(s["station_id"], [])) for s in stations]
+    except ApiError:
+        raise
+    except Exception as e:
+        raise ApiError(500, "Internal server error", repr(e))
+    finally:
+        conn.close()
+
+
+@app.get("/api/station/{station_id}")
+def get_station(req: Request, station_id: str):
+    conn = _get_conn()
+    try:
+        _require_schema(conn)
+        cur = conn.cursor(dictionary=True)
+        cur.execute(
+            """
+            SELECT station_id, name, address, city, latitude, longitude, operator_name, status
+            FROM Station
+            WHERE station_id = %s
+            """,
+            (station_id,),
+        )
+        station = cur.fetchone()
+        if not station:
+            raise ApiError(404, "Not found", f"Station not found: {station_id}")
+
+        cur.execute(
+            """
+            SELECT charger_id, provider_name, status, cap, kwh_price, station_id
+            FROM Charger
+            WHERE station_id = %s
+            ORDER BY charger_id
+            """,
+            (station_id,),
+        )
+        chargers = cur.fetchall()
+        return _station_item_from_rows(station, chargers)
+    except ApiError:
+        raise
+    except Exception as e:
+        raise ApiError(500, "Internal server error", repr(e))
+    finally:
+        conn.close()
+
+
+@app.get("/api/bookings/{pointid}")
+def bookings_for_point(req: Request, pointid: str):
+    conn = _get_conn()
+    try:
+        _require_schema(conn)
+        _require_booking_table(conn)
+        if not _get_point_row(conn, pointid):
+            raise ApiError(404, "Not found", f"Point not found: {pointid}")
+        cur = conn.cursor(dictionary=True)
+        cur.execute(
+            """
+            SELECT start_time, end_time
+            FROM Booking
+            WHERE charger_id=%s AND status='booked' AND end_time > %s
+            ORDER BY start_time ASC
+            """,
+            (pointid, _now()),
+        )
+        rows = cur.fetchall()
+        return [
+            {
+                "starttime": _ts(r["start_time"]),
+                "endtime": _ts(r["end_time"]),
+            }
+            for r in rows
+        ]
+    except ApiError:
+        raise
+    except Exception as e:
+        raise ApiError(500, "Internal server error", repr(e))
+    finally:
+        conn.close()
+
+
+@app.get("/api/my_bookings")
+def my_bookings(req: Request, user_id: Optional[int] = None):
+    conn = _get_conn()
+    try:
+        _require_schema(conn)
+        _require_booking_table(conn)
+        uid = int(user_id or 1)
+        cur = conn.cursor(dictionary=True)
+        cur.execute(
+            """
+            SELECT b.booking_id, b.station_id, b.charger_id, b.start_time, b.end_time, s.name AS station_name, s.address AS station_address
+            FROM Booking b
+            LEFT JOIN Station s ON s.station_id = b.station_id
+            WHERE b.user_id=%s AND b.status='booked' AND b.end_time > %s
+            ORDER BY b.start_time ASC
+            """,
+            (uid, _now()),
+        )
+        rows = cur.fetchall()
+        return [
+            {
+                "bookingId": int(r["booking_id"]),
+                "stationId": _as_str(r.get("station_id")),
+                "chargerId": _as_str(r.get("charger_id")),
+                "stationName": _as_str(r.get("station_name")),
+                "stationAddress": _as_str(r.get("station_address")),
+                "starttime": _ts(r["start_time"]),
+                "endtime": _ts(r["end_time"]),
+            }
+            for r in rows
+        ]
+    except ApiError:
+        raise
+    except Exception as e:
+        raise ApiError(500, "Internal server error", repr(e))
+    finally:
+        conn.close()
+
+
+@app.post("/api/bookings")
+async def create_booking(req: Request, body: Dict[str, Any] = Body(...)):
+    conn = _get_conn()
+    try:
+        _require_schema(conn)
+        _require_booking_table(conn)
+        user_id = _parse_user_id(body)
+        station_id_raw = body.get("station_id", body.get("stationId"))
+        pointid = _as_str(body.get("pointid") or body.get("charger_id") or body.get("pointId")).strip()
+        if station_id_raw is None or not pointid:
+            raise ApiError(400, "Bad request", "Missing station_id or pointid")
+        station_id = int(station_id_raw)
+
+        start_dt = _parse_dt(body.get("starttime"))
+        end_dt = _parse_dt(body.get("endtime"))
+        if end_dt <= start_dt:
+            raise ApiError(400, "Bad request", "endtime must be after starttime")
+        if start_dt < _now():
+            raise ApiError(400, "Bad request", "starttime must be in the future")
+        if (end_dt - start_dt) > timedelta(minutes=MAX_RESERVE_MINUTES):
+            raise ApiError(400, "Bad request", f"Booking max is {MAX_RESERVE_MINUTES} minutes")
+
+        if not _get_point_row(conn, pointid):
+            raise ApiError(404, "Not found", f"Point not found: {pointid}")
+
+        cur = conn.cursor()
+        # Block overlap with current busy window (charging/reserved)
+        cur.execute(
+            "SELECT status, reservation_end_time FROM Charger WHERE charger_id=%s",
+            (pointid,),
+        )
+        row = cur.fetchone()
+        if row:
+            status_now = _as_str(row[0])
+            res_end = row[1]
+            if status_now in {"charging", "reserved"} and res_end is not None:
+                if not (res_end <= start_dt or res_end <= _now()):
+                    if start_dt < res_end:
+                        raise ApiError(409, "Conflict", "Charger is busy in this time window")
+
+        cur.execute(
+            """
+            SELECT COUNT(*)
+            FROM Booking
+            WHERE charger_id=%s AND status='booked'
+              AND NOT (end_time <= %s OR start_time >= %s)
+            """,
+            (pointid, start_dt, end_dt),
+        )
+        if int(cur.fetchone()[0]) > 0:
+            raise ApiError(409, "Conflict", "Overlapping booking exists")
+
+        cur.execute(
+            """
+            INSERT INTO Booking (user_id, station_id, charger_id, start_time, end_time, status)
+            VALUES (%s, %s, %s, %s, %s, 'booked')
+            """,
+            (user_id, station_id, pointid, start_dt, end_dt),
+        )
+        booking_id = int(cur.lastrowid)
+        conn.commit()
+        return {"bookingId": booking_id}
+    except ApiError:
+        conn.rollback()
+        raise
+    except Exception as e:
+        conn.rollback()
+        raise ApiError(500, "Internal server error", repr(e))
+    finally:
+        conn.close()
+
+
+@app.get("/api/next_booking/{pointid}")
+def next_booking(req: Request, pointid: str):
+    conn = _get_conn()
+    try:
+        _require_schema(conn)
+        _require_booking_table(conn)
+        if not _get_point_row(conn, pointid):
+            raise ApiError(404, "Not found", f"Point not found: {pointid}")
+        row = _get_next_booking(conn, pointid)
+        if not row:
+            return {}
+        return {
+            "starttime": _ts(row.get("start_time")),
+            "endtime": _ts(row.get("end_time")),
+        }
+    except ApiError:
+        raise
+    except Exception as e:
+        raise ApiError(500, "Internal server error", repr(e))
+    finally:
+        conn.close()
+
+
+@app.get("/api/active_booking")
+def active_booking(req: Request, user_id: Optional[int] = None, pointid: Optional[str] = None):
+    conn = _get_conn()
+    try:
+        _require_schema(conn)
+        _require_booking_table(conn)
+        uid = int(user_id or 1)
+        pid = _as_str(pointid).strip()
+        if not pid:
+            raise ApiError(400, "Bad request", "Missing pointid")
+        cur = conn.cursor(dictionary=True)
+        cur.execute(
+            """
+            SELECT booking_id, start_time, end_time
+            FROM Booking
+            WHERE user_id=%s AND charger_id=%s AND status='booked'
+              AND start_time <= %s AND end_time > %s
+            ORDER BY start_time DESC
+            LIMIT 1
+            """,
+            (uid, pid, _now(), _now()),
+        )
+        row = cur.fetchone()
+        if not row:
+            return {}
+        return {
+            "bookingId": int(row["booking_id"]),
+            "starttime": _ts(row["start_time"]),
+            "endtime": _ts(row["end_time"]),
+        }
+    except ApiError:
+        raise
+    except Exception as e:
+        raise ApiError(500, "Internal server error", repr(e))
+    finally:
+        conn.close()
+
+
+@app.post("/api/cancel_booking")
+async def cancel_booking(req: Request, body: Dict[str, Any] = Body(...)):
+    conn = _get_conn()
+    try:
+        _require_schema(conn)
+        _require_booking_table(conn)
+        booking_id = body.get("booking_id", body.get("bookingId"))
+        if booking_id is None:
+            raise ApiError(400, "Bad request", "Missing booking_id")
+        bid = int(booking_id)
+
+        cur = conn.cursor(dictionary=True)
+        cur.execute(
+            """
+            SELECT booking_id, charger_id, end_time, status
+            FROM Booking
+            WHERE booking_id=%s
+            """,
+            (bid,),
+        )
+        row = cur.fetchone()
+        if not row:
+            raise ApiError(404, "Not found", f"Booking not found: {bid}")
+        if _as_str(row.get("status")) != "booked":
+            return {"bookingId": bid, "status": _as_str(row.get("status"))}
+
+        cur2 = conn.cursor()
+        cur2.execute(
+            "UPDATE Booking SET status='cancelled' WHERE booking_id=%s",
+            (bid,),
+        )
+
+        # If charger was reserved for this booking, free it.
+        pointid = _as_str(row.get("charger_id"))
+        end_t = row.get("end_time")
+        cur2.execute(
+            """
+            UPDATE Charger
+            SET status='available', reservation_end_time=NULL
+            WHERE charger_id=%s AND status='reserved' AND reservation_end_time=%s
+            """,
+            (pointid, end_t),
+        )
+        conn.commit()
+        return {"bookingId": bid, "status": "cancelled"}
+    except ApiError:
+        conn.rollback()
+        raise
+    except Exception as e:
+        conn.rollback()
+        raise ApiError(500, "Internal server error", repr(e))
+    finally:
+        conn.close()
+
+
+@app.get("/api/transactions")
+def get_transactions(req: Request, user_id: Optional[int] = None, from_s: Optional[str] = None, to_s: Optional[str] = None):
+    conn = _get_conn()
+    try:
+        _require_schema(conn)
+        uid = int(user_id or 1)
+
+        date_filter = ""
+        params: List[Any] = [uid]
+        if from_s and to_s:
+            start, end = _range_from_to(from_s, to_s)
+            date_filter = "AND h.started_at >= %s AND h.started_at < %s"
+            params.extend([start, end])
+
+        cur = conn.cursor(dictionary=True)
+        cur.execute(
+            f"""
+            SELECT
+                h.history_id,
+                h.started_at,
+                h.ended_at,
+                h.duration_minutes,
+                h.station_name,
+                h.charger_label,
+                h.energy_kwh,
+                h.price_per_kwh,
+                h.total_cost,
+                h.result_status,
+                h.payment_status,
+                t.payment_method
+            FROM History h
+            LEFT JOIN Transaction t ON t.transaction_id = h.transaction_id
+            WHERE h.user_id = %s
+            {date_filter}
+            ORDER BY h.started_at DESC
+            """,
+            tuple(params),
+        )
+        rows = cur.fetchall()
+
+        items = []
+        for r in rows:
+            result_status = _as_str(r.get("result_status"))
+            payment_status = _as_str(r.get("payment_status"))
+            payment_method = _as_str(r.get("payment_method")) or "Card"
+            charger_label = _as_str(r.get("charger_label"))
+            station_name = _as_str(r.get("station_name"))
+            energy_kwh = float(r.get("energy_kwh") or 0)
+            total_cost = float(r.get("total_cost") or 0)
+            duration_minutes = int(r.get("duration_minutes") or 0)
+
+            kind = "refund" if payment_status == "refunded" or result_status == "cancelled" else "charge"
+            if payment_status == "failed":
+                status = "failed"
+            elif payment_status in {"preauthorized", "pending"}:
+                status = "pending"
+            else:
+                status = "success"
+
+            title_prefix = "Refund" if kind == "refund" else "Charge"
+            subtitle = (
+                f"{energy_kwh:.1f} kWh • {payment_method}"
+                if kind == "charge"
+                else f"Cancelled session • {payment_method}"
+            )
+            amount_eur = f"{'+' if kind == 'refund' else ''}€{total_cost:.2f}"
+
+            items.append(
+                {
+                    "kind": kind,
+                    "status": status,
+                    "date": _ts(r.get("ended_at") or r.get("started_at")),
+                    "title": f"{title_prefix} — {charger_label}",
+                    "subtitle": subtitle,
+                    "amountEur": amount_eur,
+                    "stationName": station_name,
+                    "totalKwh": energy_kwh,
+                    "costEur": total_cost,
+                    "durationMinutes": duration_minutes,
+                    "energySeries": [],
+                }
+            )
+
+        return items
+    except ApiError:
+        raise
+    except Exception as e:
+        raise ApiError(500, "Internal server error", repr(e))
+    finally:
+        conn.close()
+
+
+@app.post("/api/complete_session")
+async def complete_session(req: Request, body: Dict[str, Any] = Body(...)):
+    conn = _get_conn()
+    try:
+        _require_schema(conn)
+        user_id = _parse_user_id(body)
+
+        station_id_raw = body.get("station_id", body.get("stationId"))
+        if station_id_raw is None:
+            raise ApiError(400, "Bad request", "Missing station_id")
+        try:
+            station_id = int(station_id_raw)
+        except Exception:
+            raise ApiError(400, "Bad request", f"Invalid station_id: {station_id_raw}")
+
+        pointid = _as_str(body.get("pointid") or body.get("charger_id") or body.get("pointId")).strip()
+        if not pointid:
+            raise ApiError(400, "Bad request", "Missing pointid")
+
+        start_dt = _parse_dt(body.get("starttime"))
+        end_dt = _parse_dt(body.get("endtime"))
+        if end_dt <= start_dt:
+            raise ApiError(400, "Bad request", "endtime must be after starttime")
+
+        totalkwh = float(body.get("totalkwh", 0))
+        kwhprice = float(body.get("kwhprice", 0))
+        amount = float(body.get("amount", 0))
+        startsoc = int(body.get("startsoc", 0))
+        endsoc = int(body.get("endsoc", 0))
+
+        status = _as_str(body.get("status") or "completed")
+        payment_method = _as_str(body.get("payment_method") or "Card")
+        payment_status = _as_str(body.get("payment_status") or "charged")
+        stop_reason = _as_str(body.get("stop_reason") or "")
+
+        duration_minutes = int((end_dt - start_dt).total_seconds() // 60)
+
+        cur = conn.cursor(dictionary=True)
+        cur.execute(
+            """
+            SELECT station_id, name
+            FROM Station
+            WHERE station_id = %s
+            """,
+            (station_id,),
+        )
+        station = cur.fetchone()
+        if not station:
+            raise ApiError(404, "Not found", f"Station not found: {station_id}")
+
+        row = _get_point_row(conn, pointid)
+        if not row:
+            raise ApiError(404, "Not found", f"Point not found: {pointid}")
+
+        cur = conn.cursor()
+        cur.execute(
+            """
+            INSERT INTO Transaction (user_id, session_id, payment_method, amount, type, status, provider_reference)
+            VALUES (%s, NULL, %s, %s, %s, %s, %s)
+            """,
+            (user_id, payment_method, amount, "charge", payment_status, "frontend"),
+        )
+        tx_id = int(cur.lastrowid)
+
+        cur.execute(
+            """
+            INSERT INTO ChargingSession
+            (user_id, charger_id, station_id, start_time, end_time, duration_minutes, energy_kwh, start_soc, end_soc,
+             price_per_kwh, estimated_cost, final_cost, currency, transaction_id, status)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            """,
+            (
+                user_id,
+                pointid,
+                station_id,
+                start_dt,
+                end_dt,
+                duration_minutes,
+                totalkwh,
+                startsoc,
+                endsoc,
+                kwhprice,
+                amount,
+                amount,
+                "EUR",
+                tx_id,
+                status,
+            ),
+        )
+        session_id = int(cur.lastrowid)
+
+        cur.execute(
+            "UPDATE Transaction SET session_id=%s WHERE transaction_id=%s",
+            (session_id, tx_id),
+        )
+
+        cur.execute(
+            """
+            INSERT INTO History
+            (user_id, session_id, started_at, ended_at, duration_minutes, station_name, charger_label,
+             energy_kwh, price_per_kwh, total_cost, result_status, stop_reason, transaction_id, payment_status)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            """,
+            (
+                user_id,
+                session_id,
+                start_dt,
+                end_dt,
+                duration_minutes,
+                _as_str(station.get("name")),
+                pointid,
+                totalkwh,
+                kwhprice,
+                amount,
+                status,
+                stop_reason or None,
+                tx_id,
+                payment_status,
+            ),
+        )
+
+        # Update charger status based on active booking window (if any)
+        old_status = _as_str(row.get("status"))
+        active_booking = _get_active_booking(conn, pointid)
+        if active_booking and active_booking.get("end_time") is not None:
+            end_t = active_booking.get("end_time")
+            cur.execute(
+                "UPDATE Charger SET status='reserved', reservation_end_time=%s WHERE charger_id=%s",
+                (end_t, pointid),
+            )
+            if old_status != "reserved":
+                _log_transition(conn, pointid, old_status, "reserved", _now())
+        else:
+            cur.execute(
+                "UPDATE Charger SET status=%s, reservation_end_time=NULL WHERE charger_id=%s",
+                ("available", pointid),
+            )
+            if old_status != "available":
+                _log_transition(conn, pointid, old_status, "available", _now())
+
+        conn.commit()
+        return {"sessionId": session_id, "transactionId": tx_id}
+    except ApiError:
+        conn.rollback()
+        raise
+    except Exception as e:
+        conn.rollback()
+        raise ApiError(500, "Internal server error", repr(e))
+    finally:
+        conn.close()
+
+
+@app.post("/api/ratings")
+async def submit_rating(req: Request, body: Dict[str, Any] = Body(...)):
+    conn = _get_conn()
+    try:
+        _require_schema(conn)
+        user_id = _parse_user_id(body)
+
+        station_id_raw = body.get("station_id", body.get("stationId"))
+        if station_id_raw is None:
+            raise ApiError(400, "Bad request", "Missing station_id")
+        station_id = int(station_id_raw)
+
+        pointid = _as_str(body.get("pointid") or body.get("charger_id") or body.get("pointId"))
+        rating = int(body.get("rating", 0))
+        if rating < 1 or rating > 5:
+            raise ApiError(400, "Bad request", "rating must be 1..5")
+        comment = _as_str(body.get("comment") or "")
+
+        cur = conn.cursor()
+        cur.execute(
+            """
+            INSERT INTO Rating (user_id, station_id, charger_id, rating, comment, created_at)
+            VALUES (%s, %s, %s, %s, %s, %s)
+            """,
+            (user_id, station_id, pointid or None, rating, comment or None, _now()),
+        )
+        conn.commit()
+        return JSONResponse(status_code=200, content={})
+    except ApiError:
+        conn.rollback()
+        raise
+    except Exception as e:
+        conn.rollback()
         raise ApiError(500, "Internal server error", repr(e))
     finally:
         conn.close()
@@ -513,6 +1391,15 @@ async def updpoint(req: Request, pointid: str, body: Dict[str, Any] = Body(...))
             params.append(ns)
             if ns in {"available", "offline", "malfunction"}:
                 sets.append("reservation_end_time=NULL")
+            if ns == "charging":
+                # If there's an active booking window, reserve until its end; otherwise, reserve for max minutes.
+                active_booking = _get_active_booking(conn, pointid)
+                if active_booking and active_booking.get("end_time") is not None:
+                    sets.append("reservation_end_time=%s")
+                    params.append(active_booking.get("end_time"))
+                else:
+                    sets.append("reservation_end_time=%s")
+                    params.append(_now() + timedelta(minutes=MAX_RESERVE_MINUTES))
 
         if new_price is not None:
             try:

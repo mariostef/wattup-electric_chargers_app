@@ -1,6 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../app/config.dart';
+import '../../data/charging/charging_api_factory.dart';
+import '../../data/points/points_refresh_store.dart';
+
 class PaymentScreen extends StatefulWidget {
   const PaymentScreen({super.key});
 
@@ -10,12 +14,27 @@ class PaymentScreen extends StatefulWidget {
 
 class _PaymentScreenState extends State<PaymentScreen> {
   int selectedMethod = 0;
+  bool loading = false;
+  String? error;
 
   @override
   Widget build(BuildContext context) {
     final extra = GoRouterState.of(context).extra as Map<String, dynamic>?;
     final double fee = extra?['fee'] ?? 0.0;
     final int battery = extra?['battery'] ?? 0;
+    final double kwh = extra?['kwh'] ?? 0.0;
+    final double pricePerKwh =
+        double.tryParse((extra?['pricePerKwh'] ?? 0).toString()) ?? 0.0;
+    final String? stationId = extra?['stationId']?.toString();
+    final String? pointId = extra?['pointId']?.toString();
+    final String? starttime = extra?['starttime']?.toString();
+    final String? endtime = extra?['endtime']?.toString();
+    final int startsoc = extra?['startsoc'] ?? 0;
+    final int endsoc = extra?['endsoc'] ?? battery;
+    final String? stopReason = extra?['stopReason']?.toString();
+    final int? bookingId = extra?['bookingId'];
+    final String? bookingEnd = extra?['bookingEnd']?.toString();
+    final String? reservationEnd = extra?['reservationEnd']?.toString();
 
     return Scaffold(
       backgroundColor: Colors.white,
@@ -93,24 +112,91 @@ class _PaymentScreenState extends State<PaymentScreen> {
                 selected: selectedMethod == 2,
                 onTap: () => setState(() => selectedMethod = 2),
               ),
+              if (error != null) ...[
+                const SizedBox(height: 10),
+                Text(
+                  error!,
+                  style: const TextStyle(
+                    color: Color(0xFFB71C1C),
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
               const Spacer(),
               SizedBox(
                 width: double.infinity,
                 height: 50,
                 child: FilledButton(
-                  onPressed: () {
-                    // ✅ push για να δουλεύει back στο Rating
-                    context.push('/rating', extra: extra);
-                  },
+                  onPressed: loading
+                      ? null
+                      : () async {
+                          setState(() {
+                            loading = true;
+                            error = null;
+                          });
+
+                          try {
+                            if (stationId == null ||
+                                pointId == null ||
+                                starttime == null ||
+                                endtime == null) {
+                              throw Exception('Missing session data');
+                            }
+
+                            final api = buildChargingApi();
+                            final method = _paymentMethodLabel(selectedMethod);
+                            final result = await api.completeSession(
+                              userId: AppConfig.userId,
+                              stationId: stationId,
+                              pointId: pointId,
+                              starttime: starttime,
+                              endtime: endtime,
+                              totalkwh: kwh,
+                              kwhprice: pricePerKwh,
+                              amount: fee,
+                              startsoc: startsoc,
+                              endsoc: endsoc,
+                              paymentMethod: method,
+                              paymentStatus: 'charged',
+                              status: 'completed',
+                              stopReason: stopReason,
+                            );
+
+                            if (!mounted) return;
+                            PointsRefreshStore.refresh();
+                            context.push(
+                              '/rating',
+                              extra: {
+                                'stationId': stationId,
+                                'pointId': pointId,
+                                'sessionId': result.sessionId,
+                                'transactionId': result.transactionId,
+                                if (bookingId != null) 'bookingId': bookingId,
+                                if (bookingEnd != null) 'bookingEnd': bookingEnd,
+                                if (reservationEnd != null)
+                                  'reservationEnd': reservationEnd,
+                              },
+                            );
+                          } catch (e) {
+                            if (!mounted) return;
+                            setState(() => error = e.toString());
+                          } finally {
+                            if (!mounted) return;
+                            setState(() => loading = false);
+                          }
+                        },
                   style: FilledButton.styleFrom(
                     backgroundColor: Colors.black,
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(25),
                     ),
                   ),
-                  child: const Text(
-                    "Pay Now",
-                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                  child: Text(
+                    loading ? "Processing..." : "Pay Now",
+                    style: const TextStyle(
+                      fontWeight: FontWeight.bold,
+                      fontSize: 16,
+                    ),
                   ),
                 ),
               ),
@@ -119,6 +205,17 @@ class _PaymentScreenState extends State<PaymentScreen> {
         ),
       ),
     );
+  }
+
+  String _paymentMethodLabel(int idx) {
+    switch (idx) {
+      case 0:
+        return 'Google Pay';
+      case 1:
+        return 'Apple Pay';
+      default:
+        return 'Credit Card';
+    }
   }
 }
 

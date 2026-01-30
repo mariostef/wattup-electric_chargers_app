@@ -13,6 +13,7 @@ import '../features/station_selection/station_selection.dart';
 import '../features/map/map.dart';
 import '../features/saved/saved_screen.dart';
 import '../features/transaction_history/transaction_history.dart';
+import '../data/transactions/tx.dart';
 import '../features/profile/profile_page.dart';
 
 // ------------------ Charging / Booking (flows) ------------------
@@ -22,6 +23,7 @@ import '../features/booking/booking_screen.dart';
 import '../features/booking/booking_success_screen.dart';
 import '../features/payment/payment_screen.dart';
 import '../features/rating/rating_screen.dart';
+import '../features/bookings/my_bookings_screen.dart';
 
 // ------------------ History details / stats ------------------
 import '../features/transaction_details/transaction_details.dart';
@@ -124,6 +126,11 @@ final GoRouter appRouter = GoRouter(
       path: '/booking',
       pageBuilder: (context, state) =>
           const NoTransitionPage(child: BookingScreen()),
+    ),
+    GoRoute(
+      path: '/my-bookings',
+      pageBuilder: (context, state) =>
+          const NoTransitionPage(child: MyBookingsScreen()),
     ),
     GoRoute(
       path: '/booking_success',

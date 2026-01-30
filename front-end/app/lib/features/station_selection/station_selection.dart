@@ -2,7 +2,12 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
-import '../../data/mock_stations.dart';
+import '../../data/points/charging_point.dart';
+import '../../data/points/point_selection_store.dart';
+import '../../data/points/points_repository_factory.dart';
+import '../../data/points/points_refresh_store.dart';
+import '../../app/config.dart';
+import '../map/filters.dart';
 
 class StationSelection extends StatefulWidget {
   const StationSelection({super.key});
@@ -13,26 +18,103 @@ class StationSelection extends StatefulWidget {
 
 class _StationSelectionState extends State<StationSelection> {
   String query = '';
+  List<ChargingPoint> _points = const [];
+  bool _loading = false;
+  String? _error;
+  MapFilters filters = MapFilters.defaults();
+  bool _filtersInitialized = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadPoints();
+    PointsRefreshStore.tick.addListener(_onRefreshRequested);
+  }
+
+  @override
+  void dispose() {
+    PointsRefreshStore.tick.removeListener(_onRefreshRequested);
+    super.dispose();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_filtersInitialized) return;
+    final extra = GoRouterState.of(context).extra;
+    if (extra is Map<String, dynamic> && extra['filters'] is MapFilters) {
+      filters = extra['filters'] as MapFilters;
+      _loadPoints();
+    }
+    _filtersInitialized = true;
+  }
+
+  void _loadPoints() {
+    final repo = buildPointsRepository();
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    repo
+        .fetchPoints(status: filters.statusParam(), userId: AppConfig.userId)
+        .then((list) {
+          if (!mounted) return;
+          setState(() {
+            _points = list;
+            _loading = false;
+          });
+        })
+        .catchError((e) {
+          if (!mounted) return;
+          setState(() {
+            _error = e.toString();
+            _loading = false;
+          });
+        });
+  }
+
+  void _onRefreshRequested() {
+    _loadPoints();
+  }
+
+  List<ChargingPoint> _applyFilters(List<ChargingPoint> points) {
+    final statuses = filters.statusFilterList().toSet();
+    return points.where((p) {
+      if (p.cap < filters.minKw || p.cap > filters.maxKw) return false;
+      if (statuses.isEmpty) return true;
+      return statuses.contains(p.status);
+    }).toList();
+  }
 
   @override
   Widget build(BuildContext context) {
     final q = query.trim().toLowerCase();
 
-    final stations = demoStations.where((s) {
-      if (q.isEmpty) return true;
-      return s.name.toLowerCase().contains(q) ||
-          s.address.toLowerCase().contains(q);
-    }).toList();
-
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Select Station'),
+        title: const Text('Select Charger'),
         centerTitle: true,
         leading: IconButton(
           icon: const Icon(Icons.arrow_back_ios_new),
           // ✅ σωστό με τον νέο router: επιστρέφει εκεί που ήσουν (Map) χωρίς reset
           onPressed: () => context.pop(),
         ),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.filter_list),
+            onPressed: () async {
+              final result = await showFilters(
+                context,
+                initial: filters,
+              );
+              if (!mounted) return;
+              if (result != null) {
+                setState(() => filters = result);
+                _loadPoints();
+              }
+            },
+          ),
+        ],
       ),
       body: Column(
         children: [
@@ -40,7 +122,7 @@ class _StationSelectionState extends State<StationSelection> {
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
             child: TextField(
               decoration: InputDecoration(
-                hintText: 'Search station or area',
+                hintText: 'Search charger',
                 prefixIcon: const Icon(Icons.search),
                 filled: true,
                 fillColor: const Color(0xFFF2F2F2),
@@ -54,18 +136,35 @@ class _StationSelectionState extends State<StationSelection> {
           ),
           const SizedBox(height: 4),
           Expanded(
-            child: ListView.separated(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
-              itemCount: stations.length,
-              separatorBuilder: (_, __) => const SizedBox(height: 10),
-              itemBuilder: (context, index) {
-                final station = stations[index];
-                return _StationTile(
-                  station: station,
-                  onTap: () {
-                    // ✅ για τώρα απλά κλείνουμε την αναζήτηση και γυρνάμε στο map.
-                    // (αν αργότερα θες “να πάει/κεντράρει” σε σταθμό, το κάνουμε με shared state)
-                    context.pop();
+            child: Builder(
+              builder: (context) {
+                final filtered = _applyFilters(_points);
+                final list = filtered.where((p) {
+                  if (q.isEmpty) return true;
+                  return p.pointId.toLowerCase().contains(q) ||
+                      (p.stationName ?? '').toLowerCase().contains(q) ||
+                      (p.stationAddress ?? '').toLowerCase().contains(q);
+                }).toList();
+
+                if (_loading) {
+                  return const Center(child: CircularProgressIndicator());
+                }
+                if (_error != null) {
+                  return Center(child: Text(_error!));
+                }
+                return ListView.separated(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+                  itemCount: list.length,
+                  separatorBuilder: (_, __) => const SizedBox(height: 10),
+                  itemBuilder: (context, index) {
+                    final point = list[index];
+                    return _StationTile(
+                      point: point,
+                      onTap: () {
+                        PointSelectionStore.select(point);
+                        context.go('/map');
+                      },
+                    );
                   },
                 );
               },
@@ -78,10 +177,10 @@ class _StationSelectionState extends State<StationSelection> {
 }
 
 class _StationTile extends StatelessWidget {
-  final Station station;
+  final ChargingPoint point;
   final VoidCallback onTap;
 
-  const _StationTile({required this.station, required this.onTap});
+  const _StationTile({required this.point, required this.onTap});
 
   @override
   Widget build(BuildContext context) {
@@ -118,7 +217,7 @@ class _StationTile extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    station.name,
+                    point.pointId,
                     style: const TextStyle(
                       fontWeight: FontWeight.w700,
                       fontSize: 14,
@@ -126,13 +225,17 @@ class _StationTile extends StatelessWidget {
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    station.address,
+                    [
+                      if ((point.stationName ?? '').isNotEmpty)
+                        point.stationName!,
+                      if ((point.stationAddress ?? '').isNotEmpty)
+                        point.stationAddress!,
+                    ].join(' • '),
                     style: const TextStyle(color: Colors.black54, fontSize: 12),
                   ),
                   const SizedBox(height: 6),
                   Text(
-                    '${station.distanceKm.toStringAsFixed(1)} km • '
-                    '${station.available}/${station.total} available',
+                    '${point.status} • ${point.cap} kW',
                     style: const TextStyle(
                       fontSize: 12,
                       fontWeight: FontWeight.w600,

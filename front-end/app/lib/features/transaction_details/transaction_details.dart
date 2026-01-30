@@ -2,7 +2,7 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
-import '../transaction_history/transaction_history.dart' show Tx;
+import '../../data/transactions/tx.dart';
 import '../../shared/widgets/app_bottom_nav.dart';
 
 class TransactionDetailsPage extends StatelessWidget {
@@ -15,9 +15,9 @@ class TransactionDetailsPage extends StatelessWidget {
     final title = tx.stationName ?? _fallbackStationName(tx);
 
     // ✅ null-safe fallbacks (για να μην είναι κόκκινο)
-    final kwh = tx.totalKwh ?? 0.0;
-    final cost = tx.costEur ?? 0.0;
-    final minutes = tx.durationMinutes ?? 0;
+    final kwh = tx.totalKwh;
+    final cost = tx.costEur;
+    final minutes = tx.durationMinutes;
 
     return Scaffold(
       bottomNavigationBar: AppBottomNav(
