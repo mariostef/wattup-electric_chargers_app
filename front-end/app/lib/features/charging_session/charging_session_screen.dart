@@ -217,129 +217,138 @@ class _ChargingSessionScreenState extends State<ChargingSessionScreen> {
       backgroundColor: Colors.white,
       // ❌ No AppBar -> no back arrow
       body: SafeArea(
-        child: Column(
-          children: [
-            const SizedBox(height: 16),
-            const Text(
-              'Charging Session',
-              style: TextStyle(fontWeight: FontWeight.w900, fontSize: 18),
-            ),
-            const Spacer(),
-            Container(
-              margin: const EdgeInsets.symmetric(horizontal: 24),
-              padding: const EdgeInsets.all(24),
-              decoration: BoxDecoration(
-                color: const Color(0xFFE0E0E0),
-                borderRadius: BorderRadius.circular(30),
-              ),
-              child: Column(
-                children: [
-                  const Icon(Icons.electric_bolt_outlined, size: 50),
-                  Text(
-                    "${_kwh.toStringAsFixed(1)} kWh",
-                    style: const TextStyle(
-                      fontWeight: FontWeight.bold,
-                      fontSize: 16,
-                    ),
-                  ),
-                  const SizedBox(height: 36),
-                  Row(
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            return SingleChildScrollView(
+              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
+              child: ConstrainedBox(
+                constraints: BoxConstraints(minHeight: constraints.maxHeight),
+                child: IntrinsicHeight(
+                  child: Column(
                     children: [
-                      Expanded(
-                        child: _StatBox(
-                          title: "Time",
-                          value: _formatTime(seconds),
+                      const Text(
+                        'Charging Session',
+                        style: TextStyle(fontWeight: FontWeight.w900, fontSize: 18),
+                      ),
+                      const Spacer(),
+                      Container(
+                        padding: const EdgeInsets.all(24),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFE0E0E0),
+                          borderRadius: BorderRadius.circular(30),
+                        ),
+                        child: Column(
+                          children: [
+                            const Icon(Icons.electric_bolt_outlined, size: 50),
+                            Text(
+                              "${_kwh.toStringAsFixed(1)} kWh",
+                              style: const TextStyle(
+                                fontWeight: FontWeight.bold,
+                                fontSize: 16,
+                              ),
+                            ),
+                            const SizedBox(height: 36),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: _StatBox(
+                                    title: "Time",
+                                    value: _formatTime(seconds),
+                                  ),
+                                ),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: _StatBox(
+                                    title: "Battery",
+                                    value: "$_batteryPercentage%",
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 12),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: _StatBox(
+                                    title: "Fee",
+                                    value: "€${_fee.toStringAsFixed(2)}",
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 26),
+
+                            // STOP => pause (ΔΕΝ πάει σε άλλη σελίδα)
+                            SizedBox(
+                              width: double.infinity,
+                              height: 50,
+                              child: ElevatedButton(
+                                onPressed: _paused ? null : _onStopCharging,
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: Colors.white,
+                                  foregroundColor: Colors.red,
+                                  elevation: 0,
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(25),
+                                  ),
+                                ),
+                                child: const Text(
+                                  "Stop Charging",
+                                  style: TextStyle(fontWeight: FontWeight.bold),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 12),
+
+                            // RESUME
+                            SizedBox(
+                              width: double.infinity,
+                              height: 50,
+                              child: FilledButton(
+                                onPressed: _paused ? _resumeCharging : null,
+                                style: FilledButton.styleFrom(
+                                  backgroundColor: const Color(0xFF137A2A),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(25),
+                                  ),
+                                ),
+                                child: const Text(
+                                  "Resume Charging",
+                                  style: TextStyle(fontWeight: FontWeight.bold),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 12),
+
+                            // FINISH / SUMMARY
+                            SizedBox(
+                              width: double.infinity,
+                              height: 50,
+                              child: OutlinedButton(
+                                onPressed: _paused ? _goToComplete : null,
+                                style: OutlinedButton.styleFrom(
+                                  side: const BorderSide(color: Colors.black, width: 1.5),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(25),
+                                  ),
+                                  backgroundColor: Colors.white,
+                                ),
+                                child: const Text(
+                                  "Finish / Summary",
+                                  style: TextStyle(fontWeight: FontWeight.bold),
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                       ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: _StatBox(
-                          title: "Battery",
-                          value: "$_batteryPercentage%",
-                        ),
-                      ),
+                      const Spacer(),
                     ],
                   ),
-                  const SizedBox(height: 12),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: _StatBox(
-                          title: "Fee",
-                          value: "€${_fee.toStringAsFixed(2)}",
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 26),
-
-                  // STOP => pause (ΔΕΝ πάει σε άλλη σελίδα)
-                  SizedBox(
-                    width: double.infinity,
-                    height: 50,
-                    child: ElevatedButton(
-                      onPressed: _paused ? null : _onStopCharging,
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: Colors.white,
-                        foregroundColor: Colors.red,
-                        elevation: 0,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(25),
-                        ),
-                      ),
-                      child: const Text(
-                        "Stop Charging",
-                        style: TextStyle(fontWeight: FontWeight.bold),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-
-                  // RESUME
-                  SizedBox(
-                    width: double.infinity,
-                    height: 50,
-                    child: FilledButton(
-                      onPressed: _paused ? _resumeCharging : null,
-                      style: FilledButton.styleFrom(
-                        backgroundColor: const Color(0xFF137A2A),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(25),
-                        ),
-                      ),
-                      child: const Text(
-                        "Resume Charging",
-                        style: TextStyle(fontWeight: FontWeight.bold),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-
-                  // FINISH / SUMMARY
-                  SizedBox(
-                    width: double.infinity,
-                    height: 50,
-                    child: OutlinedButton(
-                      onPressed: _paused ? _goToComplete : null,
-                      style: OutlinedButton.styleFrom(
-                        side: const BorderSide(color: Colors.black, width: 1.5),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(25),
-                        ),
-                        backgroundColor: Colors.white,
-                      ),
-                      child: const Text(
-                        "Finish / Summary",
-                        style: TextStyle(fontWeight: FontWeight.bold),
-                      ),
-                    ),
-                  ),
-                ],
+                ),
               ),
-            ),
-            const Spacer(),
-            const SizedBox(height: 16),
-          ],
+            );
+          },
         ),
       ),
     );

@@ -43,8 +43,8 @@ class _StatisticsPageState extends State<StatisticsPage> {
   }
 
   List<Tx> get _tx {
-    final filtered = filter.apply(_items);
-    filtered.sort((a, b) => a.date.compareTo(b.date));
+    final filtered = List<Tx>.from(filter.apply(_items))
+      ..sort((a, b) => a.date.compareTo(b.date));
     return filtered;
   }
 
@@ -495,7 +495,7 @@ class _BarWithLabel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final barHeight = 30 + (normalized * 160);
+    final barHeight = 20 + (normalized * 140);
     return Column(
       mainAxisAlignment: MainAxisAlignment.end,
       children: [

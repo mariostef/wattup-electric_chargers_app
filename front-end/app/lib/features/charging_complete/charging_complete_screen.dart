@@ -34,93 +34,96 @@ class ChargingCompleteScreen extends StatelessWidget {
 
       // ❌ ΔΕΝ ΥΠΑΡΧΕΙ AppBar → άρα ούτε back arrow
       body: SafeArea(
-        child: Column(
-          children: [
-            const Spacer(),
-
-            Container(
-              margin: const EdgeInsets.symmetric(horizontal: 30),
-              padding: const EdgeInsets.all(30),
-              decoration: BoxDecoration(
-                color: const Color(0xFFE0E0E0),
-                borderRadius: BorderRadius.circular(30),
-              ),
-              child: Column(
-                children: [
-                  const CircleAvatar(
-                    backgroundColor: Colors.white,
-                    radius: 40,
-                    child: Icon(Icons.check, size: 40, color: Colors.black),
-                  ),
-
-                  const SizedBox(height: 30),
-
-                  Text(
-                    title,
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(
-                      fontSize: 18,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-
-                  const SizedBox(height: 15),
-
-                  Text(
-                    "Total energy: ${kwh.toStringAsFixed(1)} kWh\n"
-                    "Fee: €${fee.toStringAsFixed(2)}",
-                    textAlign: TextAlign.center,
-                  ),
-
-                  const SizedBox(height: 40),
-
-                  SizedBox(
-                    width: double.infinity,
-                    height: 50,
-                    child: ElevatedButton(
-                      onPressed: () {
-                        // ✅ FIX: push (όχι go) ώστε να κρατηθεί ο Map κάτω στο stack
-                        context.push(
-                          '/payment',
-                          extra: {
-                            'battery': battery,
-                            'fee': fee,
-                            'kwh': kwh,
-                            'pricePerKwh': pricePerKwh,
-                            'starttime': starttime,
-                            'endtime': endtime,
-                            'startsoc': startsoc,
-                            'endsoc': endsoc,
-                            if (stationId != null) 'stationId': stationId,
-                            if (pointId != null) 'pointId': pointId,
-                            if (stopReason != null) 'stopReason': stopReason,
-                            if (bookingId != null) 'bookingId': bookingId,
-                            if (bookingEnd != null) 'bookingEnd': bookingEnd,
-                            if (reservationEnd != null)
-                              'reservationEnd': reservationEnd,
-                          },
-                        );
-                      },
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: Colors.white,
-                        foregroundColor: Colors.black,
-                        elevation: 0,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(25),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            return SingleChildScrollView(
+              padding: const EdgeInsets.symmetric(horizontal: 30, vertical: 24),
+              child: ConstrainedBox(
+                constraints: BoxConstraints(minHeight: constraints.maxHeight),
+                child: IntrinsicHeight(
+                  child: Column(
+                    children: [
+                      const Spacer(),
+                      Container(
+                        padding: const EdgeInsets.all(30),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFE0E0E0),
+                          borderRadius: BorderRadius.circular(30),
+                        ),
+                        child: Column(
+                          children: [
+                            const CircleAvatar(
+                              backgroundColor: Colors.white,
+                              radius: 40,
+                              child: Icon(Icons.check, size: 40, color: Colors.black),
+                            ),
+                            const SizedBox(height: 30),
+                            Text(
+                              title,
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(
+                                fontSize: 18,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                            const SizedBox(height: 15),
+                            Text(
+                              "Total energy: ${kwh.toStringAsFixed(1)} kWh\n"
+                              "Fee: €${fee.toStringAsFixed(2)}",
+                              textAlign: TextAlign.center,
+                            ),
+                            const SizedBox(height: 40),
+                            SizedBox(
+                              width: double.infinity,
+                              height: 50,
+                              child: ElevatedButton(
+                                onPressed: () {
+                                  // ✅ FIX: push (όχι go) ώστε να κρατηθεί ο Map κάτω στο stack
+                                  context.push(
+                                    '/payment',
+                                    extra: {
+                                      'battery': battery,
+                                      'fee': fee,
+                                      'kwh': kwh,
+                                      'pricePerKwh': pricePerKwh,
+                                      'starttime': starttime,
+                                      'endtime': endtime,
+                                      'startsoc': startsoc,
+                                      'endsoc': endsoc,
+                                      if (stationId != null) 'stationId': stationId,
+                                      if (pointId != null) 'pointId': pointId,
+                                      if (stopReason != null) 'stopReason': stopReason,
+                                      if (bookingId != null) 'bookingId': bookingId,
+                                      if (bookingEnd != null) 'bookingEnd': bookingEnd,
+                                      if (reservationEnd != null)
+                                        'reservationEnd': reservationEnd,
+                                    },
+                                  );
+                                },
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: Colors.white,
+                                  foregroundColor: Colors.black,
+                                  elevation: 0,
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(25),
+                                  ),
+                                ),
+                                child: const Text(
+                                  "Continue to Payment",
+                                  style: TextStyle(fontWeight: FontWeight.bold),
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                       ),
-                      child: const Text(
-                        "Continue to Payment",
-                        style: TextStyle(fontWeight: FontWeight.bold),
-                      ),
-                    ),
+                      const Spacer(),
+                    ],
                   ),
-                ],
+                ),
               ),
-            ),
-
-            const Spacer(),
-          ],
+            );
+          },
         ),
       ),
     );

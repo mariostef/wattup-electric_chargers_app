@@ -21,7 +21,7 @@ class _StationSelectionState extends State<StationSelection> {
   List<ChargingPoint> _points = const [];
   bool _loading = false;
   String? _error;
-  MapFilters filters = MapFilters.defaults();
+  MapFilters filters = mapFiltersStore.value;
   bool _filtersInitialized = false;
 
   @override
@@ -44,6 +44,7 @@ class _StationSelectionState extends State<StationSelection> {
     final extra = GoRouterState.of(context).extra;
     if (extra is Map<String, dynamic> && extra['filters'] is MapFilters) {
       filters = extra['filters'] as MapFilters;
+      mapFiltersStore.value = filters;
       _loadPoints();
     }
     _filtersInitialized = true;
@@ -81,6 +82,11 @@ class _StationSelectionState extends State<StationSelection> {
     final statuses = filters.statusFilterList().toSet();
     return points.where((p) {
       if (p.cap < filters.minKw || p.cap > filters.maxKw) return false;
+      if (filters.isPriceFilterActive) {
+        final price = p.kwhPrice;
+        if (price == null) return false;
+        if (price < filters.minPrice || price > filters.maxPrice) return false;
+      }
       if (statuses.isEmpty) return true;
       return statuses.contains(p.status);
     }).toList();
@@ -110,6 +116,7 @@ class _StationSelectionState extends State<StationSelection> {
               if (!mounted) return;
               if (result != null) {
                 setState(() => filters = result);
+                mapFiltersStore.value = result;
                 _loadPoints();
               }
             },

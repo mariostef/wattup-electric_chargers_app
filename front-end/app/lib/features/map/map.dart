@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
@@ -25,7 +26,8 @@ class MapPage extends StatefulWidget {
 }
 
 class _MapPageState extends State<MapPage> {
-  MapFilters filters = MapFilters.defaults();
+  MapFilters filters = mapFiltersStore.value;
+  late final VoidCallback _filtersListener;
 
   final MapController mapController = MapController();
   late final points.MapController pointsController;
@@ -44,6 +46,12 @@ class _MapPageState extends State<MapPage> {
   void initState() {
     super.initState();
     _startLiveLocation();
+    _filtersListener = () {
+      if (!mounted) return;
+      setState(() => filters = mapFiltersStore.value);
+      _loadPoints();
+    };
+    mapFiltersStore.addListener(_filtersListener);
     pointsController = points.MapController(buildPointsRepository());
     pointsController.addListener(_onPointsChanged);
     _selectedPoint = PointSelectionStore.selected;
@@ -60,6 +68,7 @@ class _MapPageState extends State<MapPage> {
   @override
   void dispose() {
     _posSub?.cancel();
+    mapFiltersStore.removeListener(_filtersListener);
     pointsController.removeListener(_onPointsChanged);
     _selectedPoint.removeListener(_onSelectedPoint);
     PointsRefreshStore.tick.removeListener(_onRefreshRequested);
@@ -180,6 +189,7 @@ class _MapPageState extends State<MapPage> {
   @override
   Widget build(BuildContext context) {
     final points = _applyFilters(pointsController.points, filters);
+    final markerPositions = _computeMarkerPositions(points);
 
     return Scaffold(
       // ❌ ΟΧΙ bottomNavigationBar εδώ (το βάζει ο TabsScaffold)
@@ -213,8 +223,7 @@ class _MapPageState extends State<MapPage> {
                           );
                           if (!mounted) return;
                           if (result != null) {
-                            setState(() => filters = result);
-                            _loadPoints();
+                            mapFiltersStore.value = result;
                           }
                         },
                       ),
@@ -283,8 +292,10 @@ class _MapPageState extends State<MapPage> {
 
                           // chargers
                           ...points.map((p) {
+                            final markerPoint = markerPositions[p.pointId];
+                            final myBookingActiveNow = _isBookingActiveNow(p);
                             return Marker(
-                              point: LatLng(p.lat, p.lon),
+                              point: markerPoint ?? LatLng(p.lat, p.lon),
                               width: 40,
                               height: 40,
                               child: GestureDetector(
@@ -292,7 +303,7 @@ class _MapPageState extends State<MapPage> {
                                 child: _MapPin(
                                   status: p.status,
                                   selected: _selectedPointId == p.pointId,
-                                  myActiveBooking: p.myActiveBooking,
+                                  myActiveBooking: myBookingActiveNow,
                                 ),
                               ),
                             );
@@ -411,6 +422,9 @@ class _MapPageState extends State<MapPage> {
                 }
 
                 final myBookingActiveNow = _isBookingActiveNow(p);
+                final hasMyBooking =
+                    (p.myBookingStart ?? '').isNotEmpty ||
+                        (p.myBookingEnd ?? '').isNotEmpty;
                 if (myBookingActiveNow && activeBooking == null) {
                   activeBooking = ActiveBooking(
                     bookingId: p.myBookingId ?? 0,
@@ -509,10 +523,10 @@ class _MapPageState extends State<MapPage> {
                                   type: p.providerName,
                                   powerKw: p.cap,
                                   available: statusLower == 'available' ||
-                                      p.myActiveBooking,
+                                      myBookingActiveNow,
                                   busyLabel: _busyEstimateLabel(
                                     statusLower: statusLower,
-                                    myActiveBooking: p.myActiveBooking,
+                                    myActiveBooking: myBookingActiveNow,
                                     myBookingEnd: p.myBookingEnd,
                                     reservationEndTime: p.reservationEndTime,
                                   ),
@@ -548,7 +562,7 @@ class _MapPageState extends State<MapPage> {
                                       ),
                                     ),
                                   ),
-                                if (p.myActiveBooking &&
+                                if (myBookingActiveNow &&
                                     (p.myBookingEnd ?? '').isNotEmpty)
                                   Padding(
                                     padding: const EdgeInsets.only(top: 8),
@@ -557,6 +571,17 @@ class _MapPageState extends State<MapPage> {
                                       style: const TextStyle(
                                         color: Color(0xFF1E40AF),
                                         fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  )
+                                else if (hasMyBooking)
+                                  Padding(
+                                    padding: const EdgeInsets.only(top: 8),
+                                    child: Text(
+                                      'Your booking: ${p.myBookingStart ?? ''} - ${p.myBookingEnd ?? ''}',
+                                      style: const TextStyle(
+                                        color: Colors.black54,
+                                        fontWeight: FontWeight.w600,
                                       ),
                                     ),
                                   )
@@ -720,9 +745,51 @@ class _MapPageState extends State<MapPage> {
     final statuses = filters.statusFilterList().toSet();
     return points.where((p) {
       if (p.cap < filters.minKw || p.cap > filters.maxKw) return false;
+      if (filters.isPriceFilterActive) {
+        final price = p.kwhPrice;
+        if (price == null) return false;
+        if (price < filters.minPrice || price > filters.maxPrice) return false;
+      }
       if (statuses.isEmpty) return true;
       return statuses.contains(p.status);
     }).toList();
+  }
+
+  Map<String, LatLng> _computeMarkerPositions(List<ChargingPoint> points) {
+    final groups = <String, List<ChargingPoint>>{};
+    for (final p in points) {
+      final stationId = (p.stationId ?? '').trim();
+      final key = stationId.isNotEmpty
+          ? 'station:$stationId'
+          : 'coords:${p.lat.toStringAsFixed(6)},${p.lon.toStringAsFixed(6)}';
+      groups.putIfAbsent(key, () => []).add(p);
+    }
+
+    final positions = <String, LatLng>{};
+    for (final group in groups.values) {
+      if (group.length == 1) {
+        final p = group.first;
+        positions[p.pointId] = LatLng(p.lat, p.lon);
+        continue;
+      }
+      group.sort((a, b) => a.pointId.compareTo(b.pointId));
+      for (var i = 0; i < group.length; i++) {
+        final p = group[i];
+        positions[p.pointId] = _offsetLatLng(p.lat, p.lon, i, group.length);
+      }
+    }
+    return positions;
+  }
+
+  LatLng _offsetLatLng(double lat, double lon, int index, int total) {
+    if (total <= 1) return LatLng(lat, lon);
+    const radiusMeters = 18.0;
+    final angle = (2 * math.pi * index) / total;
+    final dx = radiusMeters * math.cos(angle);
+    final dy = radiusMeters * math.sin(angle);
+    final latOffset = dy / 111000.0;
+    final lonOffset = dx / (111000.0 * math.cos(lat * math.pi / 180.0));
+    return LatLng(lat + latOffset, lon + lonOffset);
   }
 
   DateTime? _parseTs(String s) {

@@ -3,41 +3,32 @@ import 'package:flutter/material.dart';
 /// ------------------ Model ------------------
 
 class MapFilters {
-  // Charger types (demo όπως στο figma: Type 1..Type 5)
-  final bool type1;
-  final bool type2;
-  final bool type3;
-  final bool type4;
-  final bool type5;
-
   // Charging power range
   final double minKw;
   final double maxKw;
+
+  // Price per kWh range
+  final double minPrice;
+  final double maxPrice;
 
   // Access
   final bool availableStations;
   final bool inUseStations;
 
   const MapFilters({
-    required this.type1,
-    required this.type2,
-    required this.type3,
-    required this.type4,
-    required this.type5,
     required this.minKw,
     required this.maxKw,
+    required this.minPrice,
+    required this.maxPrice,
     required this.availableStations,
     required this.inUseStations,
   });
 
   factory MapFilters.defaults() => const MapFilters(
-    type1: false,
-    type2: false,
-    type3: false,
-    type4: false,
-    type5: false,
     minKw: 0,
     maxKw: 350,
+    minPrice: 0,
+    maxPrice: 1.0,
     availableStations: false,
     inUseStations: false,
   );
@@ -57,30 +48,29 @@ class MapFilters {
     return list.join(",");
   }
 
+  bool get isPriceFilterActive => minPrice > 0 || maxPrice < 1.0;
+
   MapFilters copyWith({
-    bool? type1,
-    bool? type2,
-    bool? type3,
-    bool? type4,
-    bool? type5,
     double? minKw,
     double? maxKw,
+    double? minPrice,
+    double? maxPrice,
     bool? availableStations,
     bool? inUseStations,
   }) {
     return MapFilters(
-      type1: type1 ?? this.type1,
-      type2: type2 ?? this.type2,
-      type3: type3 ?? this.type3,
-      type4: type4 ?? this.type4,
-      type5: type5 ?? this.type5,
       minKw: minKw ?? this.minKw,
       maxKw: maxKw ?? this.maxKw,
+      minPrice: minPrice ?? this.minPrice,
+      maxPrice: maxPrice ?? this.maxPrice,
       availableStations: availableStations ?? this.availableStations,
       inUseStations: inUseStations ?? this.inUseStations,
     );
   }
 }
+
+final ValueNotifier<MapFilters> mapFiltersStore =
+    ValueNotifier<MapFilters>(MapFilters.defaults());
 
 /// ------------------ Bottom sheet API ------------------
 
@@ -108,13 +98,8 @@ class _FiltersSheet extends StatefulWidget {
 }
 
 class _FiltersSheetState extends State<_FiltersSheet> {
-  late bool type1;
-  late bool type2;
-  late bool type3;
-  late bool type4;
-  late bool type5;
-
   late RangeValues powerRange;
+  late RangeValues priceRange;
 
   late bool availableStations;
   late bool inUseStations;
@@ -122,13 +107,8 @@ class _FiltersSheetState extends State<_FiltersSheet> {
   @override
   void initState() {
     super.initState();
-    type1 = widget.initial.type1;
-    type2 = widget.initial.type2;
-    type3 = widget.initial.type3;
-    type4 = widget.initial.type4;
-    type5 = widget.initial.type5;
-
     powerRange = RangeValues(widget.initial.minKw, widget.initial.maxKw);
+    priceRange = RangeValues(widget.initial.minPrice, widget.initial.maxPrice);
 
     availableStations = widget.initial.availableStations;
     inUseStations = widget.initial.inUseStations;
@@ -137,12 +117,8 @@ class _FiltersSheetState extends State<_FiltersSheet> {
   void _reset() {
     final d = MapFilters.defaults();
     setState(() {
-      type1 = d.type1;
-      type2 = d.type2;
-      type3 = d.type3;
-      type4 = d.type4;
-      type5 = d.type5;
       powerRange = RangeValues(d.minKw, d.maxKw);
+      priceRange = RangeValues(d.minPrice, d.maxPrice);
       availableStations = d.availableStations;
       inUseStations = d.inUseStations;
     });
@@ -150,13 +126,10 @@ class _FiltersSheetState extends State<_FiltersSheet> {
 
   void _apply() {
     final result = MapFilters(
-      type1: type1,
-      type2: type2,
-      type3: type3,
-      type4: type4,
-      type5: type5,
       minKw: powerRange.start,
       maxKw: powerRange.end,
+      minPrice: priceRange.start,
+      maxPrice: priceRange.end,
       availableStations: availableStations,
       inUseStations: inUseStations,
     );
@@ -213,45 +186,6 @@ class _FiltersSheetState extends State<_FiltersSheet> {
                 child: Column(
                   children: [
                     _SectionCard(
-                      title: 'Charger Type',
-                      child: Column(
-                        children: [
-                          _CheckRow(
-                            label: 'Type 1',
-                            value: type1,
-                            onChanged: (v) => setState(() => type1 = v),
-                          ),
-                          const SizedBox(height: 8),
-                          _CheckRow(
-                            label: 'Type 2',
-                            value: type2,
-                            onChanged: (v) => setState(() => type2 = v),
-                          ),
-                          const SizedBox(height: 8),
-                          _CheckRow(
-                            label: 'Type 3',
-                            value: type3,
-                            onChanged: (v) => setState(() => type3 = v),
-                          ),
-                          const SizedBox(height: 8),
-                          _CheckRow(
-                            label: 'Type 4',
-                            value: type4,
-                            onChanged: (v) => setState(() => type4 = v),
-                          ),
-                          const SizedBox(height: 8),
-                          _CheckRow(
-                            label: 'Type 5',
-                            value: type5,
-                            onChanged: (v) => setState(() => type5 = v),
-                          ),
-                        ],
-                      ),
-                    ),
-
-                    const SizedBox(height: 14),
-
-                    _SectionCard(
                       title: 'Charging Power',
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -271,6 +205,33 @@ class _FiltersSheetState extends State<_FiltersSheet> {
                               powerRange.end.toStringAsFixed(0),
                             ),
                             onChanged: (v) => setState(() => powerRange = v),
+                          ),
+                        ],
+                      ),
+                    ),
+
+                    const SizedBox(height: 14),
+
+                    _SectionCard(
+                      title: 'Price (€/kWh)',
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '${priceRange.start.toStringAsFixed(2)} €  —  ${priceRange.end.toStringAsFixed(2)} €',
+                            style: const TextStyle(fontWeight: FontWeight.w700),
+                          ),
+                          const SizedBox(height: 10),
+                          RangeSlider(
+                            values: priceRange,
+                            min: 0,
+                            max: 1.0,
+                            divisions: 100,
+                            labels: RangeLabels(
+                              priceRange.start.toStringAsFixed(2),
+                              priceRange.end.toStringAsFixed(2),
+                            ),
+                            onChanged: (v) => setState(() => priceRange = v),
                           ),
                         ],
                       ),
@@ -354,45 +315,6 @@ class _SectionCard extends StatelessWidget {
           const SizedBox(height: 10),
           child,
         ],
-      ),
-    );
-  }
-}
-
-class _CheckRow extends StatelessWidget {
-  final String label;
-  final bool value;
-  final ValueChanged<bool> onChanged;
-
-  const _CheckRow({
-    required this.label,
-    required this.value,
-    required this.onChanged,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return InkWell(
-      onTap: () => onChanged(!value),
-      borderRadius: BorderRadius.circular(10),
-      child: Container(
-        height: 44,
-        padding: const EdgeInsets.symmetric(horizontal: 12),
-        decoration: BoxDecoration(
-          color: Colors.white,
-          borderRadius: BorderRadius.circular(10),
-        ),
-        child: Row(
-          children: [
-            Expanded(
-              child: Text(
-                label,
-                style: const TextStyle(fontWeight: FontWeight.w600),
-              ),
-            ),
-            Checkbox(value: value, onChanged: (v) => onChanged(v ?? false)),
-          ],
-        ),
       ),
     );
   }

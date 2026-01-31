@@ -1,4 +1,5 @@
 import 'package:dio/dio.dart';
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
@@ -242,9 +243,9 @@ class _BookingScreenState extends State<BookingScreen> {
       lastDate: DateTime.now().add(const Duration(days: 30)),
     );
     if (date == null) return;
-    final time = await showTimePicker(
-      context: context,
-      initialTime: TimeOfDay.now(),
+    final time = await _pickTimeCupertino(
+      context,
+      initial: TimeOfDay.now(),
     );
     if (time == null) return;
     final dt = DateTime(
@@ -262,9 +263,9 @@ class _BookingScreenState extends State<BookingScreen> {
 
   Future<void> _pickEnd(BuildContext context) async {
     if (startTime == null) return;
-    final time = await showTimePicker(
-      context: context,
-      initialTime: TimeOfDay.fromDateTime(
+    final time = await _pickTimeCupertino(
+      context,
+      initial: TimeOfDay.fromDateTime(
         startTime!.add(const Duration(hours: 1)),
       ),
     );
@@ -277,6 +278,63 @@ class _BookingScreenState extends State<BookingScreen> {
       time.minute,
     );
     setState(() => endTime = dt);
+  }
+
+  Future<TimeOfDay?> _pickTimeCupertino(
+    BuildContext context, {
+    required TimeOfDay initial,
+  }) async {
+    TimeOfDay temp = initial;
+    return showModalBottomSheet<TimeOfDay>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.white,
+      builder: (ctx) {
+        final safeBottom = MediaQuery.of(ctx).padding.bottom;
+        return SafeArea(
+          top: false,
+          child: SizedBox(
+            height: 280 + safeBottom,
+            child: Column(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  child: Row(
+                    children: [
+                      TextButton(
+                        onPressed: () => Navigator.of(ctx).pop(),
+                        child: const Text('Cancel'),
+                      ),
+                      const Spacer(),
+                      TextButton(
+                        onPressed: () => Navigator.of(ctx).pop(temp),
+                        child: const Text('Done'),
+                      ),
+                    ],
+                  ),
+                ),
+                Expanded(
+                  child: CupertinoDatePicker(
+                    mode: CupertinoDatePickerMode.time,
+                    use24hFormat: true,
+                    initialDateTime: DateTime(
+                      0,
+                      1,
+                      1,
+                      temp.hour,
+                      temp.minute,
+                    ),
+                    onDateTimeChanged: (dt) {
+                      temp = TimeOfDay(hour: dt.hour, minute: dt.minute);
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
   }
 
   bool _isWithinMaxHour() {

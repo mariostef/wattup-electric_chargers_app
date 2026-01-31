@@ -26,7 +26,8 @@ class _TransactionHistoryPageState extends State<TransactionHistoryPage> {
 
   List<Tx> get _filtered {
     final all = _items;
-    final filtered = filter.apply(all)..sort((a, b) => b.date.compareTo(a.date));
+    final filtered = List<Tx>.from(filter.apply(all))
+      ..sort((a, b) => b.date.compareTo(a.date));
     return filtered;
   }
 
