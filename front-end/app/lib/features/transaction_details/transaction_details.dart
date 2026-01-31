@@ -17,7 +17,8 @@ class TransactionDetailsPage extends StatelessWidget {
     // ✅ null-safe fallbacks (για να μην είναι κόκκινο)
     final kwh = tx.totalKwh;
     final cost = tx.costEur;
-    final minutes = tx.durationMinutes;
+    final totalSeconds =
+        tx.durationSeconds > 0 ? tx.durationSeconds : tx.durationMinutes * 60;
 
     return Scaffold(
       bottomNavigationBar: AppBottomNav(
@@ -32,6 +33,9 @@ class TransactionDetailsPage extends StatelessWidget {
               break;
             case 2:
               context.go('/history');
+              break;
+            case 3:
+              context.go('/profile');
               break;
             default:
               break;
@@ -88,7 +92,7 @@ class TransactionDetailsPage extends StatelessWidget {
                 alignment: Alignment.centerLeft,
                 child: _BigStat(
                   alignLeft: true,
-                  value: _formatDuration(minutes),
+                  value: _formatDuration(totalSeconds),
                   label: 'Duration',
                 ),
               ),
@@ -136,11 +140,11 @@ class TransactionDetailsPage extends StatelessWidget {
     return tx.title;
   }
 
-  String _formatDuration(int minutes) {
-    final h = minutes ~/ 60;
-    final m = minutes % 60;
-    if (h <= 0) return '00:${m.toString().padLeft(2, '0')}';
-    return '${h.toString().padLeft(2, '0')}:${m.toString().padLeft(2, '0')}';
+  String _formatDuration(int totalSeconds) {
+    if (totalSeconds <= 0) return '<1m';
+    final m = totalSeconds ~/ 60;
+    final s = totalSeconds % 60;
+    return '${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}';
   }
 }
 

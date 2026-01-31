@@ -236,11 +236,11 @@ class _BookingScreenState extends State<BookingScreen> {
   }
 
   Future<void> _pickStart(BuildContext context) async {
-    final date = await showDatePicker(
-      context: context,
-      initialDate: DateTime.now(),
-      firstDate: DateTime.now(),
-      lastDate: DateTime.now().add(const Duration(days: 30)),
+    final date = await _pickDateCupertino(
+      context,
+      initial: DateTime.now(),
+      min: DateTime.now(),
+      max: DateTime.now().add(const Duration(days: 30)),
     );
     if (date == null) return;
     final time = await _pickTimeCupertino(
@@ -278,6 +278,61 @@ class _BookingScreenState extends State<BookingScreen> {
       time.minute,
     );
     setState(() => endTime = dt);
+  }
+
+  Future<DateTime?> _pickDateCupertino(
+    BuildContext context, {
+    required DateTime initial,
+    required DateTime min,
+    required DateTime max,
+  }) async {
+    DateTime temp = initial;
+    return showCupertinoModalPopup<DateTime>(
+      context: context,
+      builder: (ctx) {
+        final safeBottom = MediaQuery.of(ctx).padding.bottom;
+        return SafeArea(
+          top: false,
+          child: Container(
+            height: 280 + safeBottom,
+            color: Colors.white,
+            child: Column(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  child: Row(
+                    children: [
+                      CupertinoButton(
+                        padding: EdgeInsets.zero,
+                        onPressed: () => Navigator.of(ctx).pop(),
+                        child: const Text('Cancel'),
+                      ),
+                      const Spacer(),
+                      CupertinoButton(
+                        padding: EdgeInsets.zero,
+                        onPressed: () => Navigator.of(ctx).pop(temp),
+                        child: const Text('Done'),
+                      ),
+                    ],
+                  ),
+                ),
+                Expanded(
+                  child: CupertinoDatePicker(
+                    mode: CupertinoDatePickerMode.date,
+                    initialDateTime: initial,
+                    minimumDate: min,
+                    maximumDate: max,
+                    onDateTimeChanged: (dt) {
+                      temp = DateTime(dt.year, dt.month, dt.day);
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
   }
 
   Future<TimeOfDay?> _pickTimeCupertino(

@@ -14,6 +14,7 @@ class Tx {
   final double totalKwh;
   final double costEur;
   final int durationMinutes;
+  final int durationSeconds;
   final List<double> energySeries;
 
   const Tx({
@@ -27,6 +28,7 @@ class Tx {
     this.totalKwh = 0.0,
     this.costEur = 0.0,
     this.durationMinutes = 0,
+    this.durationSeconds = 0,
     this.energySeries = const [],
   });
 

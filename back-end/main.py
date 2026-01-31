@@ -1295,6 +1295,14 @@ def get_transactions(req: Request, user_id: Optional[int] = None, from_s: Option
             energy_kwh = float(r.get("energy_kwh") or 0)
             total_cost = float(r.get("total_cost") or 0)
             duration_minutes = int(r.get("duration_minutes") or 0)
+            started_at = r.get("started_at")
+            ended_at = r.get("ended_at") or r.get("started_at")
+            if started_at and ended_at:
+                duration_seconds = int((ended_at - started_at).total_seconds())
+                if duration_seconds < 0:
+                    duration_seconds = 0
+            else:
+                duration_seconds = 0
 
             kind = "refund" if payment_status == "refunded" or result_status == "cancelled" else "charge"
             if payment_status == "failed":
@@ -1324,6 +1332,7 @@ def get_transactions(req: Request, user_id: Optional[int] = None, from_s: Option
                     "totalKwh": energy_kwh,
                     "costEur": total_cost,
                     "durationMinutes": duration_minutes,
+                    "durationSeconds": duration_seconds,
                     "energySeries": [],
                 }
             )

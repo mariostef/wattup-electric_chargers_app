@@ -1,4 +1,5 @@
 // lib/features/transaction_history/transaction_history.dart
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
@@ -568,11 +569,10 @@ class _TxFilterSheetState extends State<_TxFilterSheet> {
 
   Future<void> _pickFrom() async {
     final now = DateTime.now();
-    final picked = await showDatePicker(
-      context: context,
-      initialDate: from ?? now,
-      firstDate: DateTime(now.year - 3),
-      lastDate: DateTime(now.year + 1),
+    final picked = await _pickDateCupertino(
+      initial: from ?? now,
+      min: DateTime(now.year - 3),
+      max: DateTime(now.year + 1),
     );
     if (picked == null) return;
     setState(() {
@@ -584,11 +584,10 @@ class _TxFilterSheetState extends State<_TxFilterSheet> {
 
   Future<void> _pickTo() async {
     final now = DateTime.now();
-    final picked = await showDatePicker(
-      context: context,
-      initialDate: to ?? (from ?? now),
-      firstDate: DateTime(now.year - 3),
-      lastDate: DateTime(now.year + 1),
+    final picked = await _pickDateCupertino(
+      initial: to ?? (from ?? now),
+      min: DateTime(now.year - 3),
+      max: DateTime(now.year + 1),
     );
     if (picked == null) return;
     setState(() {
@@ -596,6 +595,60 @@ class _TxFilterSheetState extends State<_TxFilterSheet> {
       to = picked;
       if (from != null && picked.isBefore(from!)) from = picked;
     });
+  }
+
+  Future<DateTime?> _pickDateCupertino({
+    required DateTime initial,
+    required DateTime min,
+    required DateTime max,
+  }) async {
+    DateTime temp = initial;
+    return showCupertinoModalPopup<DateTime>(
+      context: context,
+      builder: (ctx) {
+        final safeBottom = MediaQuery.of(ctx).padding.bottom;
+        return SafeArea(
+          top: false,
+          child: Container(
+            height: 280 + safeBottom,
+            color: Colors.white,
+            child: Column(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  child: Row(
+                    children: [
+                      CupertinoButton(
+                        padding: EdgeInsets.zero,
+                        onPressed: () => Navigator.of(ctx).pop(),
+                        child: const Text('Cancel'),
+                      ),
+                      const Spacer(),
+                      CupertinoButton(
+                        padding: EdgeInsets.zero,
+                        onPressed: () => Navigator.of(ctx).pop(temp),
+                        child: const Text('Done'),
+                      ),
+                    ],
+                  ),
+                ),
+                Expanded(
+                  child: CupertinoDatePicker(
+                    mode: CupertinoDatePickerMode.date,
+                    initialDateTime: initial,
+                    minimumDate: min,
+                    maximumDate: max,
+                    onDateTimeChanged: (dt) {
+                      temp = DateTime(dt.year, dt.month, dt.day);
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
   }
 
   void _reset() {

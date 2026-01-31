@@ -38,6 +38,7 @@ class ApiTransactionsRepository implements TransactionsRepository {
         totalKwh: double.tryParse((m['totalKwh'] ?? 0).toString()) ?? 0.0,
         costEur: double.tryParse((m['costEur'] ?? 0).toString()) ?? 0.0,
         durationMinutes: int.tryParse((m['durationMinutes'] ?? 0).toString()) ?? 0,
+        durationSeconds: int.tryParse((m['durationSeconds'] ?? 0).toString()) ?? 0,
         energySeries: (m['energySeries'] is List)
             ? (m['energySeries'] as List).map((x) => double.tryParse(x.toString()) ?? 0).toList()
             : const [],

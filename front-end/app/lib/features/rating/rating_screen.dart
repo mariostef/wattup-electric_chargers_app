@@ -1,3 +1,4 @@
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
@@ -58,20 +59,21 @@ class _RatingScreenState extends State<RatingScreen> {
         final end = _parseTs(bookingEnd) ?? _parseTs(reservationEnd);
         final hasBooking = bookingId != null && end != null && now.isBefore(end);
         if (hasBooking) {
-          final release = await showDialog<bool>(
+          final release = await showCupertinoDialog<bool>(
             context: context,
             builder: (context) {
-              return AlertDialog(
+              return CupertinoAlertDialog(
                 title: const Text('Release charger?'),
                 content: const Text(
                   'You still have time left in your booking. Do you want to release the charger for others or keep it for another charge?',
                 ),
                 actions: [
-                  TextButton(
+                  CupertinoDialogAction(
                     onPressed: () => Navigator.of(context).pop(false),
                     child: const Text('Keep booking'),
                   ),
-                  FilledButton(
+                  CupertinoDialogAction(
+                    isDestructiveAction: true,
                     onPressed: () => Navigator.of(context).pop(true),
                     child: const Text('Release charger'),
                   ),
