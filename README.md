@@ -92,3 +92,16 @@ python3 -m uvicorn back-end.main:app --host 127.0.0.1 --port 9876
 
 CLI:
 python3 cli-client/se2552.py healthcheck
+
+---
+
+## Tests
+Prerequisites:
+- Backend is running at `http://localhost:9876/api`
+- Database is loaded (schema + sample data or your usual seed)
+
+Run all tests:
+```bash
+pip install -r back-end/requirements.txt
+bash scripts/run_tests.sh
+```
